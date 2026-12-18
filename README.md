@@ -78,12 +78,15 @@ flutter run --dart-define=SUPABASE_URL=https://YOUR_PROJECT.supabase.co --dart-d
 - `ocr_status`: OCR 처리 상태
 
 ## 알려진 점검 필요 항목
-- `lib/main.dart`의 입력 위젯은 `initialValue`를 사용하고 있어, OCR 판독 후 상태값이 바뀌어도 이미 생성된 입력창에 표시가 즉시 갱신되지 않을 수 있습니다. 다음 개발 시 TextEditingController 기반으로 바꾸고, OCR 결과를 컨트롤러에 반영해야 합니다.
-- 현재 금액 추출은 영수증 내 숫자 중 가장 큰 값을 선택하는 단순 규칙입니다. 승인번호/사업자번호/전화번호 등이 금액으로 오인될 수 있으므로 실제 영수증 테스트가 필요합니다.
-- 상호명은 OCR 텍스트의 첫 줄을 사용하므로 로고/안내 문구가 먼저 인식되는 영수증에서 오인식할 수 있습니다.
+- 입력창은 `TextEditingController` 기반으로 바뀌어 OCR 판독 결과가 즉시 반영됩니다.
+- 날짜·금액·상호명 추출은 `lib/receipt_parser.dart`로 분리했습니다. 사업자번호·전화번호·카드번호·승인번호를 제외하고 금액 키워드(`합계`, `결제금액`, `총액`, `승인금액`, `받을금액` 등)를 우선 선택하며, 상호명은 영수증/고객용/매출전표/신용승인/TEL/날짜 줄을 건너뛰고 고릅니다. 실제 영수증 다양성에 따른 정확도 검증은 계속 필요합니다.
 - `schema.sql` 정책 생성문은 동일 SQL을 반복 실행할 때 이미 존재하는 정책 이름으로 오류가 날 수 있습니다. 최초 신규 프로젝트에 실행하거나, 재실행 전 기존 정책을 확인하세요.
 - `analyze-receipt` Edge Function은 템플릿이며 실제 AI 공급자 호출을 하지 않습니다.
 - 현재 프로젝트의 앱 버전은 개발 초기 버전 `0.1.0+1`입니다.
 
 ## APK 관련
-이 패키지는 Flutter 소스 프로젝트입니다. APK가 포함되어 있지 않습니다. Flutter SDK/Android SDK 설치, Supabase 설정, 빌드 및 실기기 검증 후 APK를 생성해야 합니다.
+이 패키지는 Flutter 소스 프로젝트입니다. APK가 포함되어 있지 않습니다.
+
+GitHub Actions의 `.github/workflows/build-apk.yml` 워크플로가 `main` 푸시 또는 수동 실행(`workflow_dispatch`) 시 Android 프로젝트 골격을 생성하고, 권한/minSdk를 패치한 뒤 `flutter analyze`, `flutter test`, `flutter build apk --debug`를 실행하고 `receipt-ai-debug-apk` 아티팩트로 APK를 업로드합니다.
+- 저장소 Secrets에 `SUPABASE_URL`, `SUPABASE_ANON_KEY`(공개용 publishable/anon 키)를 등록하면 APK에 연결 정보가 포함됩니다. `service_role` 키는 절대 넣지 않습니다.
+- 실기기 설치 후 로그인·촬영·저장·재로그인 복원 검증은 아직 필요합니다.
