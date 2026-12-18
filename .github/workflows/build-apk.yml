@@ -1,0 +1,120 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    name: Analyze, test, and build debug APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Show Flutter version
+        run: flutter --version
+
+      - name: Generate Android project skeleton if missing
+        run: |
+          set -euo pipefail
+          if [ ! -d android ]; then
+            cp lib/main.dart /tmp/main.dart.bak
+            cp pubspec.yaml /tmp/pubspec.yaml.bak
+            [ -f analysis_options.yaml ] && cp analysis_options.yaml /tmp/analysis_options.yaml.bak
+            flutter create --platforms=android --org com.sitepick --project-name receipt_ai .
+            cp /tmp/main.dart.bak lib/main.dart
+            cp /tmp/pubspec.yaml.bak pubspec.yaml
+            [ -f /tmp/analysis_options.yaml.bak ] && cp /tmp/analysis_options.yaml.bak analysis_options.yaml
+            rm -f test/widget_test.dart
+          fi
+          ls -la android android/app
+
+      - name: Patch AndroidManifest permissions and minSdk
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib
+          import re
+          import sys
+
+          manifest = pathlib.Path('android/app/src/main/AndroidManifest.xml')
+          text = manifest.read_text(encoding='utf-8')
+          for perm in ('android.permission.CAMERA', 'android.permission.INTERNET'):
+              needle = f'android.permission.{perm.split(".")[-1]}'
+              if needle not in text:
+                  idx = text.find('<application')
+                  if idx == -1:
+                      sys.exit('AndroidManifest.xml: <application> 태그를 찾지 못했습니다.')
+                  text = text[:idx] + f'    <uses-permission android:name="{needle}" />\n' + text[idx:]
+          manifest.write_text(text, encoding='utf-8')
+          print('--- AndroidManifest.xml ---')
+          print(text)
+
+          kts = pathlib.Path('android/app/build.gradle.kts')
+          groovy = pathlib.Path('android/app/build.gradle')
+          if kts.exists():
+              content = kts.read_text(encoding='utf-8')
+              new = re.sub(r'minSdk\s*=\s*flutter\.minSdkVersion', 'minSdk = maxOf(flutter.minSdkVersion, 21)', content)
+              new = re.sub(r'minSdk\s*=\s*(\d+)', lambda m: f'minSdk = maxOf({m.group(1)}, 21)', new)
+              if new != content:
+                  kts.write_text(new, encoding='utf-8')
+              print('--- android/app/build.gradle.kts (minSdk 관련) ---')
+              for line in new.splitlines():
+                  if 'minSdk' in line or 'compileSdk' in line or 'targetSdk' in line:
+                      print(line)
+          elif groovy.exists():
+              content = groovy.read_text(encoding='utf-8')
+              new = re.sub(r'minSdkVersion\s+flutter\.minSdkVersion', 'minSdkVersion Math.max(flutter.minSdkVersion, 21)', content)
+              new = re.sub(r'minSdkVersion\s+(\d+)', lambda m: f'minSdkVersion Math.max({m.group(1)}, 21)', new)
+              if new != content:
+                  groovy.write_text(new, encoding='utf-8')
+              print('--- android/app/build.gradle (minSdk 관련) ---')
+              for line in new.splitlines():
+                  if 'minSdk' in line or 'compileSdk' in line or 'targetSdk' in line:
+                      print(line)
+          else:
+              sys.exit('android/app/build.gradle(.kts) 파일을 찾지 못했습니다.')
+          PY
+
+      - name: Flutter pub get
+        run: flutter pub get
+
+      - name: Flutter analyze
+        run: flutter analyze
+
+      - name: Run parser tests
+        run: flutter test
+
+      - name: Build debug APK
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          flutter build apk --debug \
+            --dart-define=SUPABASE_URL="${SUPABASE_URL}" \
+            --dart-define=SUPABASE_ANON_KEY="${SUPABASE_ANON_KEY}"
+
+      - name: Upload debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: receipt-ai-debug-apk
+          path: build/app/outputs/flutter-apk/app-debug.apk
+          if-no-files-found: error
