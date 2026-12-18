@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show PlatformDispatcher;
 // Flutter 3.47+ 기본 템플릿은 package:material_ui를 쓰지만, 구버전 Flutter(3.24+) 호환을 위해
 // 기존 material.dart를 유지한다.
 // ignore: deprecated_member_use
@@ -57,6 +58,15 @@ extension AppModeInfo on AppMode {
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // 처리되지 않은 예외가 앱을 즉시 종료시키지 않도록 전역 오류 핸들러를 등록한다.
+  FlutterError.onError = (FlutterErrorDetails details) {
+    FlutterError.presentError(details);
+    debugPrint('Flutter 오류: ${details.exceptionAsString()}');
+  };
+  PlatformDispatcher.instance.onError = (Object error, StackTrace stack) {
+    debugPrint('처리되지 않은 비동기 오류: $error\n$stack');
+    return true;
+  };
   if (supabaseUrl.isNotEmpty && supabaseAnonKey.isNotEmpty) {
     await Supabase.initialize(url: supabaseUrl, publishableKey: supabaseAnonKey);
   }
@@ -548,7 +558,12 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
   Future<void> choose(ImageSource source) async {
     XFile? picked;
     try {
-      picked = await picker.pickImage(source: source, imageQuality: 85);
+      picked = await picker.pickImage(
+        source: source,
+        imageQuality: 85,
+        maxWidth: 1600,
+        maxHeight: 1600,
+      );
     } catch (e) {
       debugPrint('사진 선택 오류: $e');
       if (mounted) {
@@ -630,12 +645,38 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
     final storedPurpose = buildStoredPurpose(purpose.text.trim(), directCategory: directCategoryText);
     setState(() => busy = true);
     try {
-      final user = db.auth.currentUser!;
+      var user = db.auth.currentUser;
+      if (user == null) {
+        // 앱 시작 시 익명 로그인이 끝나지 않았거나 세션이 만료된 경우 저장 직전에 한 번 더 시도한다.
+        try {
+          await db.auth.signInAnonymously();
+        } catch (e) {
+          debugPrint('저장 전 기기 자동 연결 재시도 오류: $e');
+        }
+        user = db.auth.currentUser;
+      }
+      if (user == null) {
+        if (mounted) {
+          _showSnack(context, '기기 자동 연결이 되어 있지 않아 저장할 수 없습니다. 잠시 후 다시 시도해 주세요.');
+        }
+        return;
+      }
       final id = const Uuid().v4();
       String? imagePath;
       if (image != null) {
+        final bytes = await image!.readAsBytes();
+        if (bytes.isEmpty) {
+          if (mounted) {
+            _showSnack(context, '영수증 사진 파일이 비어 있어 업로드하지 않았습니다. 사진을 다시 찍거나 다시 불러와 주세요.');
+          }
+          return;
+        }
         imagePath = '${user.id}/$id.jpg';
-        await db.storage.from('receipts').upload(imagePath, image!, fileOptions: const FileOptions(upsert: true, contentType: 'image/jpeg'));
+        await db.storage.from('receipts').uploadBinary(
+          imagePath,
+          bytes,
+          fileOptions: const FileOptions(upsert: true, contentType: 'image/jpeg'),
+        );
       }
       final receipt = await db
           .from('receipts')
