@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:io';
 // Flutter 3.47+ 기본 템플릿은 package:material_ui를 쓰지만, 구버전 Flutter(3.24+) 호환을 위해
 // 기존 material.dart를 유지한다.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
@@ -10,10 +12,34 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 
 import 'receipt_parser.dart';
+import 'error_messages.dart';
 
 const supabaseUrl = String.fromEnvironment('SUPABASE_URL');
 const supabaseAnonKey = String.fromEnvironment('SUPABASE_ANON_KEY');
 final money = NumberFormat('#,##0', 'ko_KR');
+
+// 화면에 영어 예외 원문이 그대로 노출되지 않도록 한국어 안내로 바꾼다.
+String _localizeAuthError(String msg, {String fallback = defaultAuthErrorMessage}) =>
+    localizeAuthError(msg, fallback: fallback);
+String _localizeGeneralError(Object? error, {String fallback = defaultGeneralErrorMessage}) =>
+    localizeGeneralError(error, fallback: fallback);
+
+void _showSnack(BuildContext context, String message) {
+  ScaffoldMessenger.of(context)
+    ..hideCurrentSnackBar()
+    ..showSnackBar(SnackBar(content: Text(message)));
+}
+
+/// 사용 날짜가 실제 달력에 있는 'YYYY-MM-DD' 형식인지 확인한다.
+bool _isValidDate(String text) {
+  final match = RegExp(r'^(\d{4})-(\d{2})-(\d{2})$').firstMatch(text);
+  if (match == null) return false;
+  final year = int.parse(match.group(1)!);
+  final month = int.parse(match.group(2)!);
+  final day = int.parse(match.group(3)!);
+  final date = DateTime(year, month, day);
+  return date.year == year && date.month == month && date.day == day;
+}
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -32,6 +58,10 @@ class ReceiptAiApp extends StatelessWidget {
   Widget build(BuildContext context) => MaterialApp(
     title: '영수증 AI',
     debugShowCheckedModeBanner: false,
+    locale: const Locale('ko', 'KR'),
+    supportedLocales: const [Locale('ko', 'KR')],
+    // ignore: deprecated_member_use
+    localizationsDelegates: GlobalMaterialLocalizations.delegates,
     theme: ThemeData(colorSchemeSeed: const Color(0xff176b55), useMaterial3: true),
     home: cloudReady ? const AuthGate() : const SetupNotice(),
   );
@@ -42,19 +72,96 @@ class SetupNotice extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('영수증 AI')),
-    body: const Padding(
-      padding: EdgeInsets.all(24),
-      child: Text('클라우드 연결 설정이 필요합니다.\n\nREADME.md의 Supabase 설정 후 아래 명령으로 실행하세요.\n\nflutter run --dart-define=SUPABASE_URL=프로젝트URL --dart-define=SUPABASE_ANON_KEY=공개키'),
+    body: const SafeArea(
+      child: Padding(
+        padding: EdgeInsets.all(24),
+        child: Text('앱의 클라우드 연결 설정이 아직 완료되지 않았습니다.\n\n앱을 최신 버전으로 다시 설치하거나 관리자에게 문의해 주세요.'),
+      ),
     ),
   );
 }
 
-class AuthGate extends StatelessWidget {
+class AuthGate extends StatefulWidget {
   const AuthGate({super.key});
   @override
-  Widget build(BuildContext context) => StreamBuilder(
+  State<AuthGate> createState() => _AuthGateState();
+}
+
+class _AuthGateState extends State<AuthGate> {
+  bool _connecting = false;
+  String? _error;
+  StreamSubscription<AuthState>? _authSub;
+
+  @override
+  void initState() {
+    super.initState();
+    _authSub = db.auth.onAuthStateChange.listen((state) {
+      // 이메일 계정에서 로그아웃하면 다시 기기 자동 연결(익명) 상태로 들어간다.
+      if (state.event == AuthChangeEvent.signedOut) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => _ensureSession());
+      }
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) => _ensureSession());
+  }
+
+  @override
+  void dispose() {
+    _authSub?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _ensureSession() async {
+    if (!mounted || _connecting || db.auth.currentUser != null) return;
+    setState(() {
+      _connecting = true;
+      _error = null;
+    });
+    try {
+      await db.auth.signInAnonymously();
+    } on AuthException catch (e) {
+      debugPrint('기기 자동 연결 오류: ${e.message}');
+      if (mounted) {
+        setState(() {
+          _connecting = false;
+          _error = _localizeAuthError(e.message, fallback: '기기 자동 연결에 실패했습니다. 잠시 후 다시 시도해 주세요.');
+        });
+      }
+      return;
+    } catch (e) {
+      debugPrint('기기 자동 연결 오류: $e');
+      if (mounted) {
+        setState(() {
+          _connecting = false;
+          _error = _localizeGeneralError(e, fallback: '기기 자동 연결에 실패했습니다. 잠시 후 다시 시도해 주세요.');
+        });
+      }
+      return;
+    }
+    if (!mounted) return;
+    if (db.auth.currentUser == null) {
+      setState(() {
+        _connecting = false;
+        _error = '기기 자동 연결에 실패했습니다. 잠시 후 다시 시도해 주세요.';
+      });
+      return;
+    }
+    setState(() => _connecting = false);
+  }
+
+  @override
+  Widget build(BuildContext context) => StreamBuilder<AuthState>(
     stream: db.auth.onAuthStateChange,
-    builder: (context, snapshot) => db.auth.currentUser == null ? const LoginPage() : const HomePage(),
+    builder: (context, snapshot) {
+      if (db.auth.currentUser != null) return const HomePage();
+      if (_error != null) {
+        return Scaffold(
+          body: SafeArea(
+            child: _ErrorView(message: _error!, onRetry: _ensureSession),
+          ),
+        );
+      }
+      return const _LoadingView(message: '기기 자동 연결을 준비하는 중입니다...');
+    },
   );
 }
 
@@ -76,15 +183,36 @@ class _LoginPageState extends State<LoginPage> {
   }
 
   Future<void> submit() async {
+    final emailText = email.text.trim();
+    final passwordText = password.text;
+    if (emailText.isEmpty || !RegExp(r'^[^@\s]+@[^@\s]+$').hasMatch(emailText)) {
+      _showSnack(context, '이메일 주소를 정확히 입력해 주세요. (예: name@naver.com)');
+      return;
+    }
+    if (passwordText.length < 6) {
+      _showSnack(context, '비밀번호는 6자 이상으로 입력해 주세요.');
+      return;
+    }
     setState(() => busy = true);
     try {
       if (signup) {
-        await db.auth.signUp(email: email.text.trim(), password: password.text);
+        final res = await db.auth.signUp(email: emailText, password: passwordText);
+        if (!mounted) return;
+        _showSnack(
+          context,
+          res.session == null
+              ? '가입 확인 메일을 보냈습니다. 메일함에서 인증 링크를 눌러 주세요.'
+              : '회원가입이 완료되었습니다.',
+        );
       } else {
-        await db.auth.signInWithPassword(email: email.text.trim(), password: password.text);
+        await db.auth.signInWithPassword(email: emailText, password: passwordText);
       }
     } on AuthException catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));
+      debugPrint('로그인 오류: ${e.message}');
+      if (mounted) _showSnack(context, _localizeAuthError(e.message));
+    } catch (e) {
+      debugPrint('로그인 오류: $e');
+      if (mounted) _showSnack(context, _localizeGeneralError(e));
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -93,17 +221,33 @@ class _LoginPageState extends State<LoginPage> {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('영수증 AI')),
-    body: ListView(
-      padding: const EdgeInsets.all(24),
-      children: [
-        const Icon(Icons.receipt_long, size: 64, color: Color(0xff176b55)),
-        Text(signup ? '회원가입' : '로그인', style: Theme.of(context).textTheme.headlineMedium),
-        TextField(controller: email, decoration: const InputDecoration(labelText: '이메일')),
-        TextField(controller: password, obscureText: true, decoration: const InputDecoration(labelText: '비밀번호')),
-        const SizedBox(height: 20),
-        FilledButton(onPressed: busy ? null : submit, child: Text(busy ? '처리 중...' : signup ? '가입하기' : '로그인')),
-        TextButton(onPressed: () => setState(() => signup = !signup), child: Text(signup ? '로그인으로 돌아가기' : '회원가입')),
-      ],
+    body: SafeArea(
+      child: ListView(
+        padding: const EdgeInsets.all(24),
+        children: [
+          const Icon(Icons.receipt_long, size: 64, color: Color(0xff176b55)),
+          Text(signup ? '회원가입' : '로그인', style: Theme.of(context).textTheme.headlineMedium),
+          TextField(
+            controller: email,
+            keyboardType: TextInputType.emailAddress,
+            textInputAction: TextInputAction.next,
+            autocorrect: false,
+            decoration: const InputDecoration(labelText: '이메일', hintText: '예: name@naver.com'),
+          ),
+          TextField(
+            controller: password,
+            obscureText: true,
+            textInputAction: TextInputAction.done,
+            onSubmitted: (_) {
+              if (!busy) submit();
+            },
+            decoration: const InputDecoration(labelText: '비밀번호', helperText: '6자 이상 입력'),
+          ),
+          const SizedBox(height: 20),
+          FilledButton(onPressed: busy ? null : submit, child: Text(busy ? '처리 중...' : signup ? '가입하기' : '로그인')),
+          TextButton(onPressed: () => setState(() => signup = !signup), child: Text(signup ? '로그인으로 돌아가기' : '회원가입')),
+        ],
+      ),
     ),
   );
 }
@@ -123,31 +267,62 @@ class _HomePageState extends State<HomePage> {
     return List<Map<String, dynamic>>.from(rows);
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final pages = [
-      _dashboard(),
-      ExpensesPage(key: ValueKey('list-$_refreshTick')),
-      const ReceiptEntryPage(),
-      StatisticsPage(key: ValueKey('stats-$_refreshTick')),
-      const SettingsPage(),
-    ];
-    return Scaffold(
-      appBar: AppBar(title: const Text('영수증 AI'), actions: [IconButton(onPressed: () => db.auth.signOut(), icon: const Icon(Icons.logout))]),
-      body: pages[tab],
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: tab,
-        onDestinationSelected: (v) => setState(() => tab = v),
-        destinations: const [
-          NavigationDestination(icon: Icon(Icons.home_outlined), label: '홈'),
-          NavigationDestination(icon: Icon(Icons.receipt_long), label: '내역'),
-          NavigationDestination(icon: Icon(Icons.add_circle_outline), label: '등록'),
-          NavigationDestination(icon: Icon(Icons.bar_chart), label: '통계'),
-          NavigationDestination(icon: Icon(Icons.settings_outlined), label: '설정'),
-        ],
-      ),
-    );
+  void _refreshAll() => setState(() => _refreshTick++);
+
+  Future<void> _signOut() async {
+    try {
+      await db.auth.signOut();
+    } catch (e) {
+      debugPrint('로그아웃 오류: $e');
+      if (!mounted) return;
+      _showSnack(context, _localizeGeneralError(e, fallback: '로그아웃에 실패했습니다. 잠시 후 다시 시도해 주세요.'));
+    }
   }
+
+  @override
+  Widget build(BuildContext context) => StreamBuilder<AuthState>(
+    stream: db.auth.onAuthStateChange,
+    builder: (context, _) {
+      final user = db.auth.currentUser;
+      final canSignOut = user != null && !user.isAnonymous;
+      final pages = [
+        _dashboard(),
+        ExpensesPage(key: ValueKey('list-$_refreshTick'), onRetry: _refreshAll),
+        const ReceiptEntryPage(),
+        StatisticsPage(key: ValueKey('stats-$_refreshTick'), onRetry: _refreshAll),
+        const SettingsPage(),
+      ];
+      return Scaffold(
+        appBar: AppBar(
+          title: const Text('영수증 AI'),
+          actions: [
+            // 익명 사용자는 로그아웃하면 새 익명 계정이 되어 기존 내역을 잃으므로 로그아웃 버튼을 숨긴다.
+            if (canSignOut)
+              IconButton(
+                tooltip: '로그아웃',
+                onPressed: _signOut,
+                icon: const Icon(Icons.logout),
+              ),
+          ],
+        ),
+        body: pages[tab],
+        bottomNavigationBar: SafeArea(
+          top: false,
+          child: NavigationBar(
+            selectedIndex: tab,
+            onDestinationSelected: (v) => setState(() => tab = v),
+            destinations: const [
+              NavigationDestination(icon: Icon(Icons.home_outlined), label: '홈'),
+              NavigationDestination(icon: Icon(Icons.receipt_long), label: '내역'),
+              NavigationDestination(icon: Icon(Icons.add_circle_outline), label: '등록'),
+              NavigationDestination(icon: Icon(Icons.bar_chart), label: '통계'),
+              NavigationDestination(icon: Icon(Icons.settings_outlined), label: '설정'),
+            ],
+          ),
+        ),
+      );
+    },
+  );
 
   Widget _dashboard() => FutureBuilder<List<Map<String, dynamic>>>(
     key: ValueKey('dashboard-$_refreshTick'),
@@ -159,7 +334,7 @@ class _HomePageState extends State<HomePage> {
       final total = current.fold<int>(0, (a, r) => a + ((r['amount'] as num?)?.toInt() ?? 0));
       final company = current.where((r) => r['expense_type'] == 'company').fold<int>(0, (a, r) => a + ((r['amount'] as num?)?.toInt() ?? 0));
       return RefreshIndicator(
-        onRefresh: () async => setState(() => _refreshTick++),
+        onRefresh: () async => _refreshAll(),
         child: ListView(
           padding: const EdgeInsets.all(20),
           children: [
@@ -184,7 +359,11 @@ class _HomePageState extends State<HomePage> {
                 trailing: Text('₩${money.format((r['amount'] as num?)?.toInt() ?? 0)}'),
               ),
             ),
-            if (s.hasError) Text('불러오기 오류: ${s.error}'),
+            if (s.hasError)
+              _ErrorView(
+                message: _localizeGeneralError(s.error, fallback: '지출 내역을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.'),
+                onRetry: _refreshAll,
+              ),
           ],
         ),
       );
@@ -251,7 +430,25 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
   int get amountValue => int.tryParse(amount.text.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
 
   Future<void> choose(ImageSource source) async {
-    final x = await picker.pickImage(source: source, imageQuality: 85);
+    XFile? picked;
+    try {
+      picked = await picker.pickImage(source: source, imageQuality: 85);
+    } catch (e) {
+      debugPrint('사진 선택 오류: $e');
+      if (mounted) {
+        _showSnack(
+          context,
+          _localizeGeneralError(
+            e,
+            fallback: source == ImageSource.camera
+                ? '카메라를 열지 못했습니다. 잠시 후 다시 시도해 주세요.'
+                : '사진을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.',
+          ),
+        );
+      }
+      return;
+    }
+    final x = picked;
     if (x == null || !mounted) return;
     setState(() {
       image = File(x.path);
@@ -267,9 +464,16 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
         ocrText = result.text;
         scanned = true;
       });
+      if (result.text.trim().isEmpty) {
+        _showSnack(context, '영수증에서 글자를 찾지 못했습니다. 내용을 직접 입력해 주세요.');
+      }
     } catch (e) {
+      debugPrint('영수증 글자 인식 오류: $e');
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('문자 인식 실패: $e')));
+        _showSnack(
+          context,
+          _localizeGeneralError(e, fallback: '영수증 글자를 읽지 못했습니다. 사진을 다시 찍거나 직접 입력해 주세요.'),
+        );
       }
     } finally {
       await recognizer.close();
@@ -289,17 +493,21 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
   }
 
   Future<void> save() async {
+    if (!_isValidDate(usedOn.text.trim())) {
+      _showSnack(context, '사용 날짜를 정확히 입력해 주세요. (예: 2026-12-18)');
+      return;
+    }
     final amountToSave = amountValue;
     if (amountToSave <= 0) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('금액을 확인해 주세요.')));
+      _showSnack(context, '금액을 확인해 주세요.');
       return;
     }
     if (purpose.text.trim().isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('사용 용도를 입력해 주세요.')));
+      _showSnack(context, '사용 용도를 입력해 주세요.');
       return;
     }
     if (expenseType == 'company' && place.text.trim().isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('회사 지출의 사용 장소를 입력해 주세요.')));
+      _showSnack(context, '회사 지출의 사용 장소를 입력해 주세요.');
       return;
     }
     setState(() => busy = true);
@@ -338,7 +546,7 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
         'is_confirmed': true,
       });
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('영수증과 지출 정보가 저장되었습니다.')));
+      _showSnack(context, '영수증과 지출 정보가 저장되었습니다.');
       setState(() {
         image = null;
         ocrText = '';
@@ -351,7 +559,8 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
         memo.clear();
       });
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('저장 실패: $e')));
+      debugPrint('저장 오류: $e');
+      if (mounted) _showSnack(context, _localizeGeneralError(e, fallback: '저장에 실패했습니다. 잠시 후 다시 시도해 주세요.'));
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -397,16 +606,16 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
           child: ClipRRect(borderRadius: BorderRadius.circular(12), child: Image.file(image!, height: 150, fit: BoxFit.cover)),
         ),
       if (busy) const LinearProgressIndicator(),
-      if (scanned) const Text('OCR 판독 완료 · 저장 전 내용을 확인하고 수정하세요.', style: TextStyle(color: Colors.green)),
-      _field('사용 월 / 일 (AI 판독 후 수정 가능)', usedOn, hint: 'YYYY-MM-DD'),
-      _field('금액 (AI 판독 후 수정 가능)', amount, numeric: true),
-      _field('영수증 상호명 (AI 판독)', merchant),
+      if (scanned) const Text('영수증 글자 인식 완료 · 저장 전 내용을 확인하고 수정하세요.', style: TextStyle(color: Colors.green)),
+      _field('사용 날짜 (자동 인식 후 수정 가능)', usedOn, hint: '예: 2026-12-18'),
+      _field('금액 (자동 인식 후 수정 가능)', amount, numeric: true),
+      _field('영수증 상호명 (자동 인식)', merchant),
       const SizedBox(height: 8),
       DropdownButtonFormField<String>(
         // OCR로 추천 종류가 바뀌면 키가 바뀌어 새 추천값이 화면에 바로 반영된다.
         key: ValueKey('category-$category'),
         initialValue: category,
-        decoration: const InputDecoration(labelText: '지출 종류 (AI 추천 · 수정 가능)', border: OutlineInputBorder()),
+        decoration: const InputDecoration(labelText: '지출 종류 (자동 추천 · 수정 가능)', border: OutlineInputBorder()),
         items: const [
           DropdownMenuItem(value: 'meal', child: Text('식대')),
           DropdownMenuItem(value: 'snack', child: Text('간식')),
@@ -424,7 +633,7 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
       const SizedBox(height: 16),
       FilledButton.icon(onPressed: busy ? null : save, icon: const Icon(Icons.cloud_upload), label: Text(busy ? '저장 중...' : '확인하고 클라우드 저장')),
       const SizedBox(height: 8),
-      const Text('AI 분류는 영수증 문구를 바탕으로 한 1차 추천입니다. 최종 분류는 저장 전에 직접 확인할 수 있습니다.', style: TextStyle(fontSize: 12, color: Colors.grey)),
+      const Text('지출 종류는 영수증 문구를 바탕으로 한 1차 추천입니다. 최종 분류는 저장 전에 직접 확인할 수 있습니다.', style: TextStyle(fontSize: 12, color: Colors.grey)),
     ],
   );
 
@@ -439,11 +648,18 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
 }
 
 class ExpensesPage extends StatelessWidget {
-  const ExpensesPage({super.key});
+  const ExpensesPage({super.key, this.onRetry});
+  final VoidCallback? onRetry;
   @override
   Widget build(BuildContext context) => FutureBuilder(
     future: db.from('expenses').select().order('used_on', ascending: false),
     builder: (context, s) {
+      if (s.hasError) {
+        return _ErrorView(
+          message: _localizeGeneralError(s.error, fallback: '지출 내역을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.'),
+          onRetry: onRetry,
+        );
+      }
       if (!s.hasData) return const Center(child: CircularProgressIndicator());
       final rows = List<Map<String, dynamic>>.from(s.data as List);
       return ListView(
@@ -462,11 +678,18 @@ class ExpensesPage extends StatelessWidget {
 }
 
 class StatisticsPage extends StatelessWidget {
-  const StatisticsPage({super.key});
+  const StatisticsPage({super.key, this.onRetry});
+  final VoidCallback? onRetry;
   @override
   Widget build(BuildContext context) => FutureBuilder(
     future: db.from('expenses').select('expense_type,category,amount'),
     builder: (context, s) {
+      if (s.hasError) {
+        return _ErrorView(
+          message: _localizeGeneralError(s.error, fallback: '지출 통계를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.'),
+          onRetry: onRetry,
+        );
+      }
       if (!s.hasData) return const Center(child: CircularProgressIndicator());
       final rows = List<Map<String, dynamic>>.from(s.data as List);
       int sum(String type) => rows.where((r) => r['expense_type'] == type).fold<int>(0, (a, r) => a + ((r['amount'] as num?)?.toInt() ?? 0));
@@ -487,16 +710,253 @@ class StatisticsPage extends StatelessWidget {
   );
 }
 
-class SettingsPage extends StatelessWidget {
+class _ErrorView extends StatelessWidget {
+  const _ErrorView({required this.message, this.onRetry});
+  final String message;
+  final VoidCallback? onRetry;
+  @override
+  Widget build(BuildContext context) => Center(
+    child: Padding(
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.error_outline, size: 40, color: Colors.grey),
+          const SizedBox(height: 12),
+          Text(message, textAlign: TextAlign.center),
+          if (onRetry != null) ...[
+            const SizedBox(height: 12),
+            OutlinedButton.icon(onPressed: onRetry, icon: const Icon(Icons.refresh), label: const Text('다시 시도')),
+          ],
+        ],
+      ),
+    ),
+  );
+}
+
+class _LoadingView extends StatelessWidget {
+  const _LoadingView({required this.message});
+  final String message;
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    body: SafeArea(
+      child: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const CircularProgressIndicator(),
+            const SizedBox(height: 16),
+            Text(message),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+class _Credentials {
+  const _Credentials(this.email, this.password);
+  final String email;
+  final String password;
+}
+
+class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key});
   @override
-  Widget build(BuildContext context) => ListView(
-    padding: const EdgeInsets.all(20),
-    children: const [
-      Text('설정', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
-      ListTile(leading: Icon(Icons.cloud_done), title: Text('클라우드 저장'), subtitle: Text('Supabase 계정별 저장')),
-      ListTile(leading: Icon(Icons.lock), title: Text('계정 데이터 보호'), subtitle: Text('사용자별 접근 정책(RLS) 적용')),
-      ListTile(leading: Icon(Icons.info_outline), title: Text('앱 버전'), subtitle: Text('개발용 0.1.0')),
+  State<SettingsPage> createState() => _SettingsPageState();
+}
+
+class _SettingsPageState extends State<SettingsPage> {
+  bool busy = false;
+
+  Future<_Credentials?> _askCredentials({
+    required String title,
+    required String description,
+    required String actionLabel,
+  }) => showDialog<_Credentials>(
+    context: context,
+    builder: (_) => _AccountDialog(title: title, description: description, actionLabel: actionLabel),
+  );
+
+  Future<void> _linkEmail() async {
+    final creds = await _askCredentials(
+      title: '이메일 연결하기',
+      description: '지금 사용하는 기기 내역을 이메일 계정에 연결합니다. 이메일과 비밀번호(6자 이상)를 입력해 주세요.',
+      actionLabel: '연결하기',
+    );
+    if (creds == null || !mounted) return;
+    setState(() => busy = true);
+    try {
+      final res = await db.auth.updateUser(UserAttributes(email: creds.email, password: creds.password));
+      if (!mounted) return;
+      final user = res.user;
+      final needsConfirm = user?.emailConfirmedAt == null && user?.isAnonymous == true;
+      _showSnack(
+        context,
+        needsConfirm
+            ? '이메일 연결 요청을 보냈습니다. 메일함에서 인증 링크를 눌러 주세요.'
+            : '이메일 연결이 완료되었습니다. 이제 다른 기기에서도 로그인해 내역을 불러올 수 있습니다.',
+      );
+    } on AuthException catch (e) {
+      debugPrint('이메일 연결 오류: ${e.message}');
+      if (mounted) _showSnack(context, _localizeAuthError(e.message));
+    } catch (e) {
+      debugPrint('이메일 연결 오류: $e');
+      if (mounted) _showSnack(context, _localizeGeneralError(e, fallback: '이메일을 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.'));
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> _loadExistingAccount() async {
+    final creds = await _askCredentials(
+      title: '기존 계정 불러오기',
+      description: '이전에 사용하던 이메일 계정으로 로그인하면 그 계정에 저장된 내역을 불러옵니다.',
+      actionLabel: '불러오기',
+    );
+    if (creds == null || !mounted) return;
+    setState(() => busy = true);
+    try {
+      await db.auth.signInWithPassword(email: creds.email, password: creds.password);
+      if (!mounted) return;
+      _showSnack(context, '기존 계정으로 연결되었습니다. 저장된 내역을 불러옵니다.');
+    } on AuthException catch (e) {
+      debugPrint('기존 계정 연결 오류: ${e.message}');
+      if (mounted) _showSnack(context, _localizeAuthError(e.message));
+    } catch (e) {
+      debugPrint('기존 계정 연결 오류: $e');
+      if (mounted) _showSnack(context, _localizeGeneralError(e, fallback: '기존 계정을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.'));
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => StreamBuilder<AuthState>(
+    stream: db.auth.onAuthStateChange,
+    builder: (context, _) {
+      final user = db.auth.currentUser;
+      final isAnonymous = user?.isAnonymous ?? true;
+      final email = user?.email;
+      final hasEmail = email != null && email.isNotEmpty;
+      return ListView(
+        padding: const EdgeInsets.all(20),
+        children: [
+          const Text('설정', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 16),
+          const Text('클라우드 백업 (계정 연결)', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          if (isAnonymous) ...[
+            const Text('현재 기기 자동 연결 중 (선택 사항: 이메일을 연결하면 폰을 바꿔도 복원할 수 있습니다)'),
+            if (hasEmail) ...[
+              const SizedBox(height: 8),
+              Text('연결 확인 중인 이메일: $email'),
+              const Text('메일함에서 인증 링크를 누르면 이메일 연결이 완료됩니다.', style: TextStyle(fontSize: 12, color: Colors.grey)),
+            ],
+            const SizedBox(height: 12),
+            FilledButton.icon(
+              onPressed: busy ? null : _linkEmail,
+              icon: const Icon(Icons.mark_email_read_outlined),
+              label: const Text('이메일 연결하기'),
+            ),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: busy ? null : _loadExistingAccount,
+              icon: const Icon(Icons.login),
+              label: const Text('기존 계정 불러오기'),
+            ),
+          ] else ...[
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.verified_user_outlined),
+              title: const Text('이메일 연결됨'),
+              subtitle: Text(email ?? '이메일 정보 없음'),
+            ),
+          ],
+          if (busy)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 12),
+              child: LinearProgressIndicator(),
+            ),
+          const Divider(height: 32),
+          const ListTile(leading: Icon(Icons.cloud_done), title: Text('클라우드 저장'), subtitle: Text('내 계정에만 저장되고 로그인하면 어느 기기에서든 불러옵니다')),
+          const ListTile(leading: Icon(Icons.lock), title: Text('계정 데이터 보호'), subtitle: Text('계정마다 따로 보관되어 다른 사람은 내 데이터를 볼 수 없습니다')),
+          const ListTile(leading: Icon(Icons.info_outline), title: Text('앱 버전'), subtitle: Text('개발용 0.1.0')),
+        ],
+      );
+    },
+  );
+}
+
+class _AccountDialog extends StatefulWidget {
+  const _AccountDialog({required this.title, required this.description, required this.actionLabel});
+  final String title;
+  final String description;
+  final String actionLabel;
+  @override
+  State<_AccountDialog> createState() => _AccountDialogState();
+}
+
+class _AccountDialogState extends State<_AccountDialog> {
+  final email = TextEditingController();
+  final password = TextEditingController();
+  String? error;
+
+  @override
+  void dispose() {
+    email.dispose();
+    password.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final emailText = email.text.trim();
+    final passwordText = password.text;
+    if (emailText.isEmpty || !RegExp(r'^[^@\s]+@[^@\s]+$').hasMatch(emailText)) {
+      setState(() => error = '이메일 주소를 정확히 입력해 주세요. (예: name@naver.com)');
+      return;
+    }
+    if (passwordText.length < 6) {
+      setState(() => error = '비밀번호는 6자 이상으로 입력해 주세요.');
+      return;
+    }
+    Navigator.of(context).pop(_Credentials(emailText, passwordText));
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(widget.title),
+    content: SingleChildScrollView(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(widget.description),
+          const SizedBox(height: 16),
+          TextField(
+            controller: email,
+            keyboardType: TextInputType.emailAddress,
+            textInputAction: TextInputAction.next,
+            autocorrect: false,
+            decoration: const InputDecoration(labelText: '이메일', hintText: '예: name@naver.com'),
+          ),
+          TextField(
+            controller: password,
+            obscureText: true,
+            textInputAction: TextInputAction.done,
+            onSubmitted: (_) => _submit(),
+            decoration: const InputDecoration(labelText: '비밀번호', helperText: '6자 이상 입력'),
+          ),
+          if (error != null) ...[
+            const SizedBox(height: 12),
+            Text(error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+          ],
+        ],
+      ),
+    ),
+    actions: [
+      TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('취소')),
+      FilledButton(onPressed: _submit, child: Text(widget.actionLabel)),
     ],
   );
 }

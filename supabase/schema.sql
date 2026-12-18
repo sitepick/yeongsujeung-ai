@@ -38,6 +38,11 @@ create table if not exists public.expenses (
 create index if not exists expenses_user_date_idx on public.expenses(user_id, used_on desc);
 create index if not exists receipts_user_created_idx on public.receipts(user_id, created_at desc);
 
+-- 로그인한 사용자(authenticated)가 앱에서 테이블을 읽고 쓸 수 있도록 권한을 준다.
+-- 실제 접근 범위는 아래 행 수준 보안(RLS) 정책으로 사용자 본인 데이터에만 제한된다.
+grant usage on schema public to authenticated;
+grant select, insert, update, delete on public.profiles, public.receipts, public.expenses to authenticated;
+
 alter table public.profiles enable row level security;
 alter table public.receipts enable row level security;
 alter table public.expenses enable row level security;
