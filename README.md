@@ -11,6 +11,8 @@
 - Google ML Kit 한국어 OCR
 - 날짜·금액·상호명 규칙 기반 1차 추출
 - 식대 / 간식 / 주유 / 주차 / 기타 규칙 기반 추천
+- 사진 선택 시 온디바이스 `⚡ 빠른 판독 (무료)` 자동 실행 + `✨ AI 정밀 판독` 버튼(보상형 광고 시청 후 Gemini 정밀 판독)
+- AdMob 보상형 광고 + 내비게이션 바 위 배너 광고(Google 공식 Android 테스트 ID 적용)
 - 판독 결과를 사용자가 수정한 뒤 저장
 - 회사 지출에만 실제 사용 장소와 비고 입력
 - 영수증 인쇄 상호명(merchant_name)과 실제 사용 장소(place)를 별도 저장
@@ -21,14 +23,13 @@
 - 실제 Supabase 프로젝트 연결 및 RLS/Storage 정책 검증
 - Android 실기기 빌드와 설치 검증
 - 카드전표/일반 영수증별 OCR 정확도 검증 및 파서 개선
-- 외부 LLM 기반 AI 구조화/분류 API 연결
 - 내역 상세 수정·삭제, 사진 미리보기·삭제
 - 월별/기간별 필터와 개인·회사 구분 통계 개선
 - Excel(.xlsx) 내보내기
 - 중복 영수증 감지
 - 개인정보 처리방침, 계정/데이터 삭제 기능, Play Store 출시 준비
 
-현재 AI라는 표현은 실제로는 기기 내 OCR + 규칙 기반 추천을 뜻합니다. 외부 LLM API 연결은 아직 없습니다.
+`⚡ 빠른 판독 (무료)`은 기기 내 ML Kit OCR + 규칙 기반 추천이고, `✨ AI 정밀 판독`은 보상형 광고 시청 후 Supabase Edge Function(`analyze-receipt`)을 통해 Gemini API로 영수증 사진을 정밀 판독합니다.
 
 ## 개발 환경
 - Flutter SDK (프로젝트 환경: Dart >=3.3.0 <4.0.0)
@@ -81,7 +82,8 @@ flutter run --dart-define=SUPABASE_URL=https://YOUR_PROJECT.supabase.co --dart-d
 - 입력창은 `TextEditingController` 기반으로 바뀌어 OCR 판독 결과가 즉시 반영됩니다.
 - 날짜·금액·상호명 추출은 `lib/receipt_parser.dart`로 분리했습니다. 사업자번호·전화번호·카드번호·승인번호를 제외하고 금액 키워드(`합계`, `결제금액`, `총액`, `승인금액`, `받을금액` 등)를 우선 선택하며, 상호명은 영수증/고객용/매출전표/신용승인/TEL/날짜 줄을 건너뛰고 고릅니다. 실제 영수증 다양성에 따른 정확도 검증은 계속 필요합니다.
 - `schema.sql` 정책 생성문은 동일 SQL을 반복 실행할 때 이미 존재하는 정책 이름으로 오류가 날 수 있습니다. 최초 신규 프로젝트에 실행하거나, 재실행 전 기존 정책을 확인하세요.
-- `analyze-receipt` Edge Function은 템플릿이며 실제 AI 공급자 호출을 하지 않습니다.
+- `analyze-receipt` Edge Function은 `GEMINI_API_KEY` Secret을 사용해 Gemini API를 호출합니다(`x-goog-api-key` 헤더). 2026-12 현재 `gemini-2.5-flash`는 신규 키에 제공되지 않아 `gemini-3.5-flash-lite`를 기본으로, 실패 시 `gemini-flash-latest`로 재시도합니다.
+- AdMob은 Google 공식 Android 테스트 ID를 사용합니다. 출시 전 `lib/ad_service.dart`의 `kAdMobBannerUnitId`·`kAdMobRewardedUnitId`와 `AndroidManifest.xml`의 APPLICATION_ID meta-data를 본인 AdMob ID로 교체해야 합니다.
 - 현재 프로젝트의 앱 버전은 개발 초기 버전 `0.1.0+1`입니다.
 
 ## APK 관련

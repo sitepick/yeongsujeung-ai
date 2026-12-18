@@ -5,6 +5,10 @@
         android:label="영수증 AI"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
+        <!-- Google 공식 AdMob Android 테스트 App ID. 출시 전 본인 AdMob App ID로 교체하세요. -->
+        <meta-data
+            android:name="com.google.android.gms.ads.APPLICATION_ID"
+            android:value="ca-app-pub-3940256099942544~3347511713"/>
         <activity
             android:name=".MainActivity"
             android:exported="true"

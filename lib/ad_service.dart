@@ -1,0 +1,310 @@
+/// AdMob(Google Mobile Ads) 보상형·배너 광고 서비스.
+///
+/// - 보상형 광고: `✨ AI 정밀 판독` 버튼을 누르면 시청하고, 시청 완료(onUserEarnedReward)
+///   시점에 정밀 판독을 진행한다.
+/// - 배너 광고: 홈 화면 내비게이션 바 바로 위에 작은 배너 1개를 표시한다.
+/// - 광고 로드 실패·미지원 환경·위젯 테스트에서는 플러그인을 호출하지 않고 안전하게 넘어간다.
+library;
+
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+// Flutter 3.47+ 기본 템플릿은 package:material_ui를 쓰지만, 구버전 Flutter(3.24+) 호환을 위해
+// 기존 material.dart를 유지한다.
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:google_mobile_ads/google_mobile_ads.dart';
+
+// ---------------------------------------------------------------------------
+// 광고 단위 ID
+//
+// 아래 두 값은 Google 공식 Android 테스트 광고 ID다.
+// 출시 전에 본인 AdMob 콘솔(https://admob.google.com)에서 만든 실제 광고 단위 ID로
+// 아래 두 상수만 교체하면 된다.
+//   - 배너 광고:   kAdMobBannerUnitId
+//   - 보상형 광고: kAdMobRewardedUnitId
+// App ID는 android/app/src/main/AndroidManifest.xml의
+// com.google.android.gms.ads.APPLICATION_ID meta-data 값을 함께 교체한다.
+// ---------------------------------------------------------------------------
+
+/// Google 공식 Android 테스트 배너 광고 단위 ID.
+const String kAdMobBannerUnitId = 'ca-app-pub-3940256099942544/6300978111';
+
+/// Google 공식 Android 테스트 보상형 광고 단위 ID.
+const String kAdMobRewardedUnitId = 'ca-app-pub-3940256099942544/5224354917';
+
+/// 보상형 광고 시청 결과.
+enum RewardedAdResult {
+  /// 광고를 끝까지 시청해 보상을 받았다.
+  rewarded,
+
+  /// 광고를 중간에 닫아 보상을 받지 못했다.
+  dismissed,
+
+  /// 광고를 불러오지 못했거나 지금 표시할 수 없다.
+  unavailable,
+}
+
+class AdService {
+  AdService._();
+
+  static final AdService instance = AdService._();
+
+  /// 위젯 테스트에서 보상형 광고 시청 결과를 흉내 낼 때 사용한다.
+  @visibleForTesting
+  static Future<RewardedAdResult> Function()? showRewardedAdOverride;
+
+  bool _initialized = false;
+  Future<void>? _initializing;
+  RewardedAd? _rewardedAd;
+  bool _loadingRewarded = false;
+  final List<Completer<bool>> _rewardWaiters = [];
+
+  /// 위젯 테스트(flutter test) 실행 중인지 확인한다.
+  /// 테스트에서는 광고 플러그인을 호출하지 않아야 앱과 테스트가 멈추지 않는다.
+  static bool get isTestEnvironment {
+    if (kIsWeb) return true;
+    if (const bool.fromEnvironment('FLUTTER_TEST')) return true;
+    try {
+      final value = Platform.environment['FLUTTER_TEST'];
+      return value != null && value.toLowerCase() != 'false' && value.isNotEmpty;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Android/iOS 실기기에서 광고를 호출할 수 있는 환경인지.
+  static bool get isSupportedPlatform =>
+      !kIsWeb && (Platform.isAndroid || Platform.isIOS);
+
+  /// 광고 SDK를 호출해도 되는 환경인지(지원 플랫폼이면서 테스트가 아닌 경우).
+  bool get adsAvailable => isSupportedPlatform && !isTestEnvironment;
+
+  /// MobileAds 초기화. 여러 번 불러도 한 번만 실행된다.
+  Future<void> initialize() {
+    if (!adsAvailable) return Future.value();
+    if (_initialized) return Future.value();
+    return _initializing ??= _doInitialize();
+  }
+
+  Future<void> _doInitialize() async {
+    try {
+      await MobileAds.instance.initialize();
+      _initialized = true;
+      preloadRewardedAd();
+    } catch (error) {
+      debugPrint('AdMob 초기화 오류: $error');
+    } finally {
+      _initializing = null;
+    }
+  }
+
+  /// 보상형 광고를 미리 불러 둔다. 이미 준비됐거나 로딩 중이면 아무 일도 하지 않는다.
+  void preloadRewardedAd() {
+    if (!adsAvailable || _initialized == false) return;
+    if (_rewardedAd != null || _loadingRewarded) return;
+    _loadingRewarded = true;
+    unawaited(_loadRewarded());
+  }
+
+  Future<void> _loadRewarded() async {
+    try {
+      await RewardedAd.load(
+        adUnitId: kAdMobRewardedUnitId,
+        request: const AdRequest(),
+        rewardedAdLoadCallback: RewardedAdLoadCallback(
+          onAdLoaded: (ad) {
+            _loadingRewarded = false;
+            _rewardedAd = ad;
+            debugPrint('보상형 광고 준비 완료');
+            _notifyRewardWaiters(true);
+          },
+          onAdFailedToLoad: (error) {
+            _loadingRewarded = false;
+            debugPrint('보상형 광고 로드 실패: ${error.code} ${error.message}');
+            _notifyRewardWaiters(false);
+          },
+        ),
+      );
+    } catch (error) {
+      _loadingRewarded = false;
+      debugPrint('보상형 광고 로드 오류: $error');
+      _notifyRewardWaiters(false);
+    }
+  }
+
+  void _notifyRewardWaiters(bool loaded) {
+    if (_rewardWaiters.isEmpty) return;
+    final waiters = List<Completer<bool>>.from(_rewardWaiters);
+    _rewardWaiters.clear();
+    for (final waiter in waiters) {
+      if (!waiter.isCompleted) waiter.complete(loaded);
+    }
+  }
+
+  /// 보상형 광고를 표시하고, 광고가 닫힐 때까지 기다렸다가 결과를 돌려준다.
+  /// 시청 완료(onUserEarnedReward) 이벤트가 발생해야 [RewardedAdResult.rewarded]가 된다.
+  Future<RewardedAdResult> showRewardedAd() async {
+    final override = showRewardedAdOverride;
+    if (override != null) return override();
+    if (!adsAvailable) return RewardedAdResult.unavailable;
+
+    await initialize();
+    if (!_initialized) return RewardedAdResult.unavailable;
+
+    var ad = _rewardedAd;
+    if (ad == null) {
+      if (!_loadingRewarded) preloadRewardedAd();
+      final waiter = Completer<bool>();
+      _rewardWaiters.add(waiter);
+      final loaded = await waiter.future.timeout(
+        const Duration(seconds: 8),
+        onTimeout: () => false,
+      );
+      ad = _rewardedAd;
+      if (!loaded || ad == null) {
+        // 다음 시도를 위해 다시 미리 불러 온다.
+        if (!_loadingRewarded && _rewardedAd == null) preloadRewardedAd();
+        return RewardedAdResult.unavailable;
+      }
+    }
+    _rewardedAd = null;
+
+    final completer = Completer<RewardedAdResult>();
+    var earned = false;
+    var finished = false;
+    void finish(RewardedAdResult result) {
+      if (finished) return;
+      finished = true;
+      if (!completer.isCompleted) completer.complete(result);
+    }
+
+    ad.fullScreenContentCallback = FullScreenContentCallback<RewardedAd>(
+      onAdShowedFullScreenContent: (ad) {
+        debugPrint('보상형 광고 표시');
+      },
+      onAdDismissedFullScreenContent: (ad) {
+        ad.dispose();
+        finish(earned ? RewardedAdResult.rewarded : RewardedAdResult.dismissed);
+        preloadRewardedAd();
+      },
+      onAdFailedToShowFullScreenContent: (ad, error) {
+        debugPrint('보상형 광고 표시 실패: ${error.code} ${error.message}');
+        ad.dispose();
+        finish(RewardedAdResult.unavailable);
+        preloadRewardedAd();
+      },
+    );
+
+    try {
+      await ad.show(
+        onUserEarnedReward: (ad, reward) {
+          earned = true;
+          debugPrint('보상형 광고 시청 완료: ${reward.amount} ${reward.type}');
+        },
+      );
+    } catch (error) {
+      debugPrint('보상형 광고 표시 오류: $error');
+      try {
+        ad.dispose();
+      } catch (_) {}
+      finish(RewardedAdResult.unavailable);
+      preloadRewardedAd();
+      return RewardedAdResult.unavailable;
+    }
+
+    return completer.future.timeout(
+      const Duration(minutes: 5),
+      onTimeout: () => earned ? RewardedAdResult.rewarded : RewardedAdResult.dismissed,
+    );
+  }
+}
+
+/// 내비게이션 바 바로 위에 표시하는 작은 AdMob 배너 광고 위젯.
+/// 광고가 없거나 테스트·미지원 환경이면 아무 공간도 차지하지 않는다.
+class AdBannerWidget extends StatefulWidget {
+  const AdBannerWidget({super.key});
+
+  @override
+  State<AdBannerWidget> createState() => _AdBannerWidgetState();
+}
+
+class _AdBannerWidgetState extends State<AdBannerWidget> {
+  BannerAd? _bannerAd;
+  BannerAd? _loadingBanner;
+  bool _loading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadBanner();
+  }
+
+  Future<void> _loadBanner() async {
+    final service = AdService.instance;
+    if (!service.adsAvailable || _loading || _bannerAd != null || _loadingBanner != null) {
+      return;
+    }
+    _loading = true;
+    try {
+      await service.initialize();
+      if (!mounted) {
+        _loading = false;
+        return;
+      }
+      final banner = BannerAd(
+        adUnitId: kAdMobBannerUnitId,
+        size: AdSize.banner,
+        request: const AdRequest(),
+        listener: BannerAdListener(
+          onAdLoaded: (ad) {
+            _loading = false;
+            if (!mounted) {
+              ad.dispose();
+              return;
+            }
+            setState(() {
+              _loadingBanner = null;
+              _bannerAd = ad as BannerAd;
+            });
+          },
+          onAdFailedToLoad: (ad, error) {
+            _loading = false;
+            debugPrint('배너 광고 로드 실패: ${error.code} ${error.message}');
+            ad.dispose();
+            _loadingBanner = null;
+          },
+        ),
+      );
+      _loadingBanner = banner;
+      await banner.load();
+    } catch (error) {
+      _loading = false;
+      debugPrint('배너 광고 로드 오류: $error');
+      _loadingBanner?.dispose();
+      _loadingBanner = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _bannerAd?.dispose();
+    final loading = _loadingBanner;
+    if (loading != null && !identical(loading, _bannerAd)) loading.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ad = _bannerAd;
+    if (ad == null) return const SizedBox.shrink();
+    return Center(
+      child: SizedBox(
+        width: ad.size.width.toDouble(),
+        height: ad.size.height.toDouble(),
+        child: AdWidget(ad: ad),
+      ),
+    );
+  }
+}

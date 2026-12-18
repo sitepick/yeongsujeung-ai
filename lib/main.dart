@@ -14,9 +14,12 @@ import 'package:share_plus/share_plus.dart' show ShareParams, SharePlus;
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 
+import 'ad_service.dart';
 import 'error_messages.dart';
 import 'expense_export.dart';
 import 'expense_format.dart';
+import 'receipt_ai.dart';
+import 'receipt_ai_service.dart';
 import 'receipt_parser.dart';
 
 const supabaseUrl = String.fromEnvironment('SUPABASE_URL');
@@ -78,6 +81,9 @@ Future<void> main() async {
   if (supabaseUrl.isNotEmpty && supabaseAnonKey.isNotEmpty) {
     await Supabase.initialize(url: supabaseUrl, publishableKey: supabaseAnonKey);
   }
+  // AdMob 초기화는 앱 시작을 막지 않도록 백그라운드에서 진행한다.
+  // 테스트 환경에서는 AdService가 플러그인을 호출하지 않고 건너뛴다.
+  unawaited(AdService.instance.initialize());
   runApp(const ReceiptAiApp());
 }
 
@@ -458,15 +464,22 @@ class _HomePageState extends State<HomePage> {
         body: pages[tab],
         bottomNavigationBar: SafeArea(
           top: false,
-          child: NavigationBar(
-            selectedIndex: tab,
-            onDestinationSelected: (v) => setState(() => tab = v),
-            destinations: const [
-              NavigationDestination(icon: Icon(Icons.home_outlined), label: '홈'),
-              NavigationDestination(icon: Icon(Icons.receipt_long), label: '내역'),
-              NavigationDestination(icon: Icon(Icons.add_circle_outline), label: '등록'),
-              NavigationDestination(icon: Icon(Icons.bar_chart), label: '통계'),
-              NavigationDestination(icon: Icon(Icons.settings_outlined), label: '설정'),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              // 내비게이션 바 바로 위에 작은 배너 광고 1개. 광고가 없으면 공간을 차지하지 않는다.
+              const AdBannerWidget(),
+              NavigationBar(
+                selectedIndex: tab,
+                onDestinationSelected: (v) => setState(() => tab = v),
+                destinations: const [
+                  NavigationDestination(icon: Icon(Icons.home_outlined), label: '홈'),
+                  NavigationDestination(icon: Icon(Icons.receipt_long), label: '내역'),
+                  NavigationDestination(icon: Icon(Icons.add_circle_outline), label: '등록'),
+                  NavigationDestination(icon: Icon(Icons.bar_chart), label: '통계'),
+                  NavigationDestination(icon: Icon(Icons.settings_outlined), label: '설정'),
+                ],
+              ),
             ],
           ),
         ),
@@ -534,8 +547,12 @@ class _HomePageState extends State<HomePage> {
 }
 
 class ReceiptEntryPage extends StatefulWidget {
-  const ReceiptEntryPage({super.key, required this.mode});
+  const ReceiptEntryPage({super.key, required this.mode, this.pickImageOverride});
   final AppMode mode;
+
+  /// 위젯 테스트에서 카메라/갤러리 플러그인 없이 사진 선택을 흉내 낼 때 사용한다.
+  final Future<XFile?> Function(ImageSource source)? pickImageOverride;
+
   @override
   State<ReceiptEntryPage> createState() => _ReceiptEntryPageState();
 }
@@ -555,6 +572,8 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
   String ocrText = '';
   bool busy = false;
   bool scanned = false;
+  bool aiBusy = false;
+  bool aiFilled = false;
 
   @override
   void dispose() {
@@ -574,12 +593,14 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
   Future<void> choose(ImageSource source) async {
     XFile? picked;
     try {
-      picked = await picker.pickImage(
-        source: source,
-        imageQuality: 85,
-        maxWidth: 1600,
-        maxHeight: 1600,
-      );
+      picked = widget.pickImageOverride != null
+          ? await widget.pickImageOverride!(source)
+          : await picker.pickImage(
+              source: source,
+              imageQuality: 85,
+              maxWidth: 1600,
+              maxHeight: 1600,
+            );
     } catch (e) {
       debugPrint('사진 선택 오류: $e');
       if (mounted) {
@@ -599,12 +620,26 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
     if (x == null || !mounted) return;
     setState(() {
       image = File(x.path);
+      scanned = false;
+      aiFilled = false;
+    });
+    // 사진을 선택/촬영하면 기존처럼 온디바이스 무료 빠른 판독을 즉시 자동 실행한다.
+    await _runFastScan();
+  }
+
+  /// 온디바이스 ML Kit 무료 빠른 판독을 실행해 규칙 기반으로 칸을 채운다.
+  Future<void> _runFastScan() async {
+    final file = image;
+    if (file == null || busy || aiBusy) return;
+    setState(() {
       busy = true;
       scanned = false;
+      aiFilled = false;
     });
-    final recognizer = TextRecognizer(script: TextRecognitionScript.korean);
+    TextRecognizer? recognizer;
     try {
-      final result = await recognizer.processImage(InputImage.fromFilePath(x.path));
+      recognizer = TextRecognizer(script: TextRecognitionScript.korean);
+      final result = await recognizer.processImage(InputImage.fromFilePath(file.path));
       if (!mounted) return;
       // ML Kit이 2단 레이아웃 영수증을 블록 단위로 나누어 읽어도 좌표로 같은 가로줄을 복원한다.
       final boxes = <OcrLineBox>[];
@@ -616,6 +651,7 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
       }
       final reconstructed = reconstructReceiptText(boxes);
       final recognizedText = reconstructed.trim().isNotEmpty ? reconstructed : result.text;
+      directCategory.clear();
       _parse(recognizedText);
       setState(() {
         ocrText = recognizedText;
@@ -633,9 +669,75 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
         );
       }
     } finally {
-      await recognizer.close();
+      try {
+        await recognizer?.close();
+      } catch (e) {
+        debugPrint('영수증 글자 인식 정리 오류: $e');
+      }
       if (mounted) setState(() => busy = false);
     }
+  }
+
+  /// 보상형 광고를 시청하면 압축한 영수증 사진을 Gemini 정밀 판독 Edge Function으로 보내
+  /// 사용 월/일·금액·상호명·지출 종류·직접 분류·사용 용도를 자동으로 채운다.
+  Future<void> runAiScan() async {
+    final file = image;
+    if (file == null) {
+      _showSnack(context, '먼저 영수증 사진을 촬영하거나 불러와 주세요.');
+      return;
+    }
+    if (busy || aiBusy) return;
+    setState(() => aiBusy = true);
+    try {
+      final adResult = await AdService.instance.showRewardedAd();
+      if (!mounted) return;
+      if (adResult == RewardedAdResult.dismissed) {
+        _showSnack(context, '광고를 끝까지 시청해야 AI 정밀 판독을 사용할 수 있습니다.');
+        return;
+      }
+      if (adResult != RewardedAdResult.rewarded) {
+        _showSnack(context, '광고를 불러오지 못해 AI 정밀 판독을 지금 사용할 수 없습니다. 잠시 후 다시 시도하거나 무료 빠른 판독을 이용해 주세요.');
+        return;
+      }
+      // 광고 시청 완료(onUserEarnedReward) 후 최대 1600px JPEG로 압축해 Edge Function으로 보낸다.
+      final result = await ReceiptAiService.analyzeFile(
+        file,
+        invoke: (body) async {
+          final response = await db.functions.invoke('analyze-receipt', body: body);
+          return response.data;
+        },
+      );
+      if (!mounted) return;
+      setState(() {
+        _applyAiResult(result);
+        aiFilled = true;
+      });
+      _showSnack(context, 'AI 정밀 판독 결과를 채웠습니다. 저장 전에 내용을 확인해 주세요.');
+    } on ReceiptAiException catch (e) {
+      if (mounted) _showSnack(context, e.message);
+    } catch (e) {
+      debugPrint('AI 정밀 판독 오류: $e');
+      if (mounted) {
+        _showSnack(context, _localizeGeneralError(e, fallback: 'AI 정밀 판독에 실패했습니다. 잠시 후 다시 시도해 주세요.'));
+      }
+    } finally {
+      if (mounted) setState(() => aiBusy = false);
+    }
+  }
+
+  /// AI 정밀 판독 결과를 입력칸에 반영한다. 판독하지 못한 값은 기존 입력을 유지한다.
+  void _applyAiResult(ReceiptAiResult result) {
+    if (result.usedOn.isNotEmpty) usedOn.text = result.usedOn;
+    if (result.amount > 0) amount.text = money.format(result.amount);
+    if (result.merchantName.isNotEmpty) merchant.text = result.merchantName;
+    final mapping = mapAiCategoryToApp(
+      aiCategory: result.category,
+      customCategory: result.customCategory,
+      purpose: result.purpose,
+    );
+    category = mapping.category;
+    directCategory.text = mapping.directCategory;
+    if (result.purpose.isNotEmpty) purpose.text = result.purpose;
   }
 
   void _parse(String text) {
@@ -712,7 +814,7 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
             'image_path': imagePath,
             'receipt_type': 'paper_or_card',
             'ocr_text': ocrText,
-            'ocr_status': scanned ? 'local_ocr' : 'manual',
+            'ocr_status': aiFilled ? 'ai_gemini' : (scanned ? 'local_ocr' : 'manual'),
           })
           .select('id')
           .single();
@@ -727,7 +829,7 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
         'place': expenseType == 'company' ? place.text.trim() : null,
         'memo': expenseType == 'company' ? memo.text.trim() : null,
         'category': category,
-        'category_source': scanned ? 'ocr_rule_suggestion' : 'manual',
+        'category_source': aiFilled ? 'ai_gemini' : (scanned ? 'ocr_rule_suggestion' : 'manual'),
         'is_confirmed': true,
       });
       if (!mounted) return;
@@ -736,6 +838,7 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
         image = null;
         ocrText = '';
         scanned = false;
+        aiFilled = false;
         usedOn.text = DateFormat('yyyy-MM-dd').format(DateTime.now());
         amount.clear();
         merchant.clear();
@@ -762,7 +865,7 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
         children: [
           Expanded(
             child: OutlinedButton.icon(
-              onPressed: busy ? null : () => choose(ImageSource.camera),
+              onPressed: (busy || aiBusy) ? null : () => choose(ImageSource.camera),
               icon: const Icon(Icons.camera_alt),
               label: const Text('영수증 촬영'),
             ),
@@ -770,7 +873,7 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
           const SizedBox(width: 8),
           Expanded(
             child: OutlinedButton.icon(
-              onPressed: busy ? null : () => choose(ImageSource.gallery),
+              onPressed: (busy || aiBusy) ? null : () => choose(ImageSource.gallery),
               icon: const Icon(Icons.photo),
               label: const Text('사진 불러오기'),
             ),
@@ -780,10 +883,34 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
       if (image != null)
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 12),
-          child: ClipRRect(borderRadius: BorderRadius.circular(12), child: Image.file(image!, height: 150, fit: BoxFit.cover)),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(12),
+            child: Image.file(
+              image!,
+              height: 150,
+              fit: BoxFit.cover,
+              errorBuilder: (context, error, stackTrace) => const SizedBox(
+                height: 150,
+                child: Center(child: Text('사진을 표시하지 못했습니다.')),
+              ),
+            ),
+          ),
         ),
-      if (busy) const LinearProgressIndicator(),
-      if (scanned) const Text('AI 판독 완료 · 저장 전 내용을 확인하고 수정하세요.', style: TextStyle(color: Colors.green)),
+      if (image != null) ...[
+        // 사진 미리보기 바로 아래에 무료 빠른 판독 / 광고 시청 AI 정밀 판독 버튼을 나란히 둔다.
+        ReceiptScanButtons(
+          busy: busy,
+          aiBusy: aiBusy,
+          onFastScan: (busy || aiBusy) ? null : _runFastScan,
+          onAiScan: (busy || aiBusy) ? null : runAiScan,
+        ),
+        const SizedBox(height: 8),
+      ],
+      if (busy || aiBusy) const LinearProgressIndicator(),
+      if (aiFilled)
+        const Text('✨ AI 정밀 판독 완료 · 저장 전 내용을 확인하고 수정하세요.', style: TextStyle(color: Colors.green))
+      else if (scanned)
+        const Text('⚡ 빠른 판독 완료 · 저장 전 내용을 확인하고 수정하세요.', style: TextStyle(color: Colors.green)),
       _field('사용 월 / 일 (AI 판독 · 수정 가능)', usedOn, hint: '예: 2026-12-18'),
       _field('금액 (AI 판독 · 수정 가능)', amount, numeric: true),
       _field('영수증 상호명 (AI 판독)', merchant),
@@ -803,9 +930,13 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
         _field('비고 (직접 입력)', memo, hint: '선택 입력'),
       ],
       const SizedBox(height: 16),
-      FilledButton.icon(onPressed: busy ? null : save, icon: const Icon(Icons.cloud_upload), label: Text(busy ? '저장 중...' : '확인하고 클라우드 저장')),
+      FilledButton.icon(
+        onPressed: (busy || aiBusy) ? null : save,
+        icon: const Icon(Icons.cloud_upload),
+        label: Text(busy ? '저장 중...' : '확인하고 클라우드 저장'),
+      ),
       const SizedBox(height: 8),
-      const Text('지출 종류는 영수증 문구를 바탕으로 한 AI 1차 판독입니다. 최종 분류는 저장 전에 직접 확인할 수 있습니다.', style: TextStyle(fontSize: 12, color: Colors.grey)),
+      const Text('지출 종류는 영수증 문구를 바탕으로 한 1차 판독입니다. 최종 분류는 저장 전에 직접 확인할 수 있습니다.', style: TextStyle(fontSize: 12, color: Colors.grey)),
     ],
   );
 
@@ -817,6 +948,63 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
       decoration: InputDecoration(labelText: label, hintText: hint, border: const OutlineInputBorder()),
     ),
   );
+}
+
+/// 영수증 사진 미리보기 아래에 나란히 표시되는 두 판독 버튼.
+/// 1) ⚡ 빠른 판독 (무료) — 온디바이스 ML Kit 재판독
+/// 2) ✨ AI 정밀 판독 — 보상형 광고 시청 후 Gemini 정밀 판독
+class ReceiptScanButtons extends StatelessWidget {
+  const ReceiptScanButtons({
+    super.key,
+    required this.onFastScan,
+    required this.onAiScan,
+    this.busy = false,
+    this.aiBusy = false,
+  });
+
+  final VoidCallback? onFastScan;
+  final VoidCallback? onAiScan;
+  final bool busy;
+  final bool aiBusy;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          child: OutlinedButton.icon(
+            onPressed: onFastScan,
+            icon: busy
+                ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.flash_on),
+            label: const Text('⚡ 빠른 판독 (무료)', textAlign: TextAlign.center),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              FilledButton.icon(
+                onPressed: onAiScan,
+                icon: aiBusy
+                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.auto_awesome),
+                label: const Text('✨ AI 정밀 판독', textAlign: TextAlign.center),
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                '광고 보고 99% 정확 판독',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 11, color: Colors.grey),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
 }
 
 enum _ExpensePeriod { thisMonth, lastMonth, custom }

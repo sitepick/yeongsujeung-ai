@@ -15,7 +15,9 @@
 | 사진 클라우드 저장 | 구현 | Storage 연결 테스트 필요 |
 | 사용자별 RLS | SQL 작성 | 실제 정책 테스트 필요 |
 | 통계 | 기초 구현 | 현재 전체 누적 기준 등 제한 |
-| 외부 LLM AI | 미구현 | Edge Function 템플릿만 존재 |
+| 외부 LLM AI | 구현 | `supabase/functions/analyze-receipt` (Gemini 3.5 Flash-Lite) 배포·실호출 검증 완료 |
+| AI 정밀 판독 UI | 구현 | `✨ AI 정밀 판독` 버튼 + 보상형 광고 시청 후 자동 채움 |
+| AdMob 광고 | 구현 | 보상형·배너 Google 공식 Android 테스트 ID 적용 |
 | 내역 수정/삭제 | 미구현 | |
 | 영수증 이미지 조회/삭제 | 미구현 | |
 | 월별 필터 | 미구현 | |
@@ -27,12 +29,9 @@
 1. `ReceiptEntryPage`의 날짜·금액·상호명·용도·장소·비고 입력창을 모두 `TextEditingController`로 전환했습니다. OCR 판독 직후 화면 값이 즉시 갱신되고 저장 후 초기화됩니다.
 2. 금액 파서를 사업자번호·전화번호·카드번호·승인번호·날짜를 제외하고, `합계`·`결제금액`·`총액`·`승인금액`·`받을금액` 등 금액 키워드 주변을 우선 선택하도록 개선했습니다.
 3. 상호명 파서가 `영수증`·`고객용`·`매출전표`·`신용승인`·`TEL`·날짜/기호 줄을 건너뛰고 상호명 후보를 고르도록 개선했습니다.
-4. `analyze-receipt/index.ts`는 AI API를 호출하지 않고 설정 전 상태를 반환합니다.
+4. `analyze-receipt/index.ts`는 Gemini API(`x-goog-api-key` 헤더)를 호출하며, 2026-12 현재 `gemini-2.5-flash`가 신규 키에 제공되지 않아 `gemini-3.5-flash-lite` → `gemini-flash-latest` 순서로 재시도합니다.
 5. SQL 정책은 재실행 시 중복 정책 오류가 발생할 수 있으므로 실행 이력을 확인해야 합니다.
-
-## 남은 기술 점검 사항
-4. `analyze-receipt/index.ts`는 AI API를 호출하지 않고 설정 전 상태를 반환합니다.
-5. SQL 정책은 재실행 시 중복 정책 오류가 발생할 수 있으므로 실행 이력을 확인해야 합니다.
+6. AdMob은 Google 공식 테스트 ID를 사용합니다. 출시 전 `lib/ad_service.dart`와 `AndroidManifest.xml`의 ID를 본인 AdMob ID로 교체해야 합니다.
 
 ## APK 빌드 가능 조건
 - Flutter SDK 설치
