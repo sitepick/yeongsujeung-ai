@@ -1,0 +1,73 @@
+create extension if not exists pgcrypto;
+
+create table if not exists public.profiles (
+  id uuid primary key references auth.users(id) on delete cascade,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.receipts (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  image_path text,
+  receipt_type text not null default 'paper_or_card',
+  ocr_text text,
+  ocr_status text not null default 'pending',
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.expenses (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  receipt_id uuid references public.receipts(id) on delete set null,
+  expense_type text not null check (expense_type in ('personal','company')),
+  used_on date not null,
+  amount bigint not null check (amount >= 0),
+  merchant_name text,
+  purpose text not null,
+  place text,
+  memo text,
+  category text not null default 'other'
+    check (category in ('meal','snack','fuel','parking','other')),
+  category_source text not null default 'manual',
+  is_confirmed boolean not null default false,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  check (expense_type = 'company' or (place is null and memo is null))
+);
+
+create index if not exists expenses_user_date_idx on public.expenses(user_id, used_on desc);
+create index if not exists receipts_user_created_idx on public.receipts(user_id, created_at desc);
+
+alter table public.profiles enable row level security;
+alter table public.receipts enable row level security;
+alter table public.expenses enable row level security;
+
+create policy "profile owner access" on public.profiles
+for all using (auth.uid() = id) with check (auth.uid() = id);
+
+create policy "receipt owner access" on public.receipts
+for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+
+create policy "expense owner access" on public.expenses
+for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+
+insert into storage.buckets (id, name, public)
+values ('receipts', 'receipts', false)
+on conflict (id) do nothing;
+
+create policy "receipt files owner read" on storage.objects
+for select to authenticated
+using (bucket_id = 'receipts' and (storage.foldername(name))[1] = auth.uid()::text);
+
+create policy "receipt files owner insert" on storage.objects
+for insert to authenticated
+with check (bucket_id = 'receipts' and (storage.foldername(name))[1] = auth.uid()::text);
+
+create policy "receipt files owner update" on storage.objects
+for update to authenticated
+using (bucket_id = 'receipts' and (storage.foldername(name))[1] = auth.uid()::text)
+with check (bucket_id = 'receipts' and (storage.foldername(name))[1] = auth.uid()::text);
+
+create policy "receipt files owner delete" on storage.objects
+for delete to authenticated
+using (bucket_id = 'receipts' and (storage.foldername(name))[1] = auth.uid()::text);

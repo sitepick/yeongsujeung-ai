@@ -1,0 +1,68 @@
+[영수증 AI 프로젝트 - 다음 채팅 인수인계]
+
+프로젝트명: 영수증 AI
+목표: 개인 소비자 + 개인사업자용 영수증/지출 관리 Android 앱
+플랫폼: Android 우선, Google Play 출시 목표
+기술: Flutter + Supabase(Auth / PostgreSQL / Storage)
+
+이번에 전달하는 파일:
+- lib/main.dart: 기존 Flutter 앱 소스
+- pubspec.yaml: Flutter 의존성
+- supabase/schema.sql: DB 테이블/RLS/Storage 정책
+- supabase/functions/analyze-receipt/index.ts: 실제 AI 연결 전 템플릿
+- README.md: 프로젝트 설명 및 실행 안내
+- SUPABASE_SETUP_GUIDE.md: Supabase 연결 절차
+- DEVELOPMENT_STATUS.md: 구현/미완료/검증 항목
+
+필수 요구사항:
+1. 개인 지출 / 회사 지출 구분
+2. 개인·회사 공통: 사용 월/일과 금액은 OCR/AI 판독, 사용자가 수정 가능
+3. 개인·회사 공통: 사용 용도 직접 입력
+4. 회사 지출 전용: 실제 사용 장소(현장/거래처)와 비고 직접 입력
+5. 영수증 상호명과 실제 사용 장소는 별도 필드로 저장
+6. 지출 종류 추천: 식대, 간식, 차량 유지비-주유, 차량 유지비-주차, 기타
+7. AI 판독값은 사용자 확인/수정 후 최종 저장
+8. 사진 및 지출 데이터는 사용자 계정별 클라우드 저장, 기기 변경 후 로그인하면 복원
+
+현재 구현:
+- Flutter 앱 기본 화면/탭
+- 이메일 로그인/회원가입
+- 카메라/갤러리 사진 선택
+- Google ML Kit 한국어 OCR
+- 날짜·금액·상호명 규칙 기반 1차 추출
+- 지출 종류 규칙 기반 추천
+- 개인/회사 조건부 입력 폼
+- Supabase receipts / expenses 스키마 및 RLS
+- 비공개 receipts Storage bucket 정책
+- 내역/통계 기본 화면
+
+아직 미완료:
+- 실제 Supabase 프로젝트 연결 및 DB/Storage 테스트
+- Android 빌드/실기기 설치 검증
+- OCR 파서 정확도 개선
+- 입력창 상태 갱신 문제 점검 및 TextEditingController 전환
+- 외부 AI API 연동 (현재는 OCR+규칙 기반이며 LLM 미연동)
+- 내역 수정/삭제, 사진 조회/삭제
+- 월별 필터 및 Excel 내보내기
+- 중복 영수증 탐지
+- 개인정보 처리방침/계정 삭제/스토어 배포 준비
+
+다음 채팅에서 가장 먼저 할 일:
+1. 이 ZIP을 풀고 README.md와 DEVELOPMENT_STATUS.md를 확인한다.
+2. 사용자에게 Supabase 프로젝트 URL과 공개용 anon/publishable key가 준비되어 있는지 확인한다. service_role 키는 절대 요청하거나 앱에 넣지 않는다.
+3. Supabase 신규 프로젝트에서 supabase/schema.sql을 실행하고 Auth 이메일 로그인을 활성화한다.
+4. Flutter SDK/Android SDK가 준비된 환경에서 `flutter pub get` 및 `flutter analyze`를 실행한다.
+5. Android 실기기에서 디버그 빌드를 실행한다.
+6. 실제 영수증으로 촬영 → OCR → 날짜/금액/상호명 수정 → 용도/장소/비고 입력 → 클라우드 저장 → 재로그인 후 데이터 유지까지 검증한다.
+7. 위 검증 후 내역 수정/삭제와 Excel 내보내기를 개발한다.
+8. 마지막에 릴리스 APK를 빌드하고 설치 테스트한다.
+
+사용자에게 설명하는 방식:
+- 개발 초보자이므로 한 단계씩 설명한다.
+- 한 단계가 끝나면 사용자가 확인한 뒤 다음 단계로 넘어간다.
+- 실제로 실행/검증하지 않은 기능을 완료했다고 말하지 않는다.
+- 사용자가 Supabase 설정 화면에서 무엇을 눌러야 하는지 구체적으로 안내한다.
+- APK는 실제 빌드와 설치 확인이 끝난 경우에만 완성되었다고 안내한다.
+
+다음 채팅 시작 문장:
+"첨부한 영수증 AI 프로젝트 ZIP을 이어서 개발하자. README와 인수인계 문서를 기준으로 먼저 Supabase 연결과 Android 실기기 디버그 빌드를 단계별로 진행해줘. 나는 개발 초보이므로 한 단계씩 설명하고, 내가 확인하면 다음으로 넘어가줘. 검증되지 않은 APK를 완성품이라고 하지 말고, 실제 빌드 가능한 시점에 APK를 만들어줘."

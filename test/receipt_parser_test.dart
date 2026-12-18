@@ -1,0 +1,105 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:receipt_ai/receipt_parser.dart';
+
+void main() {
+  group('parseUsedOn', () {
+    test('날짜 구분자가 점/하이픈/한글인 경우를 모두 읽는다', () {
+      expect(parseUsedOn('영수증\n2026.12.18 15:30'), '2026-12-18');
+      expect(parseUsedOn('거래일 2026-01-05'), '2026-01-05');
+      expect(parseUsedOn('2026년 3월 7일'), '2026-03-07');
+    });
+
+    test('날짜가 없으면 null', () {
+      expect(parseUsedOn('영수증\n합계 15,000원'), isNull);
+    });
+  });
+
+  group('parseAmount', () {
+    test('합계 키워드 주변 금액을 선택한다', () {
+      const text = '''
+      김밥천국
+      사업자번호 123-45-67890
+      TEL 051-123-4567
+      김밥 4,000
+      라면 4,500
+      합계 8,500원
+      승인번호 12345678
+      ''';
+      expect(parseAmount(text), 8500);
+    });
+
+    test('결제금액/총액/승인금액/받을금액 키워드를 인식한다', () {
+      expect(parseAmount('과세물품가액 9,000\n부가세 900\n결제금액 9,900'), 9900);
+      expect(parseAmount('총액 12,000'), 12000);
+      expect(parseAmount('승인금액 : 23,500'), 23500);
+      expect(parseAmount('받을금액 7,800'), 7800);
+    });
+
+    test('키워드만 있는 줄이면 다음 줄 금액을 읽는다', () {
+      expect(parseAmount('합계\n15,000 원'), 15000);
+    });
+
+    test('사업자번호·전화번호·카드번호·승인번호는 금액에서 제외한다', () {
+      const text = '''
+      영수증
+      사업자번호 123-45-67890
+      TEL 010-1234-5678
+      카드번호 1234-5678-1234-5678
+      승인번호 98765432
+      2026-12-18 15:30
+      커피 4,500원
+      ''';
+      expect(parseAmount(text), 4500);
+    });
+
+    test('키워드가 없으면 원 표시 숫자, 그다음 쉼표 금액, 그다음 합리적 범위를 쓴다', () {
+      expect(parseAmount('아메리카노 4,500원\n케이크 6,000원'), 6000);
+      expect(parseAmount('아메리카노 4,500\n케이크 6,000'), 6000);
+      expect(parseAmount('아메리카노 4500'), 4500);
+    });
+
+    test('금액 후보가 없으면 null', () {
+      expect(parseAmount('영수증\n감사합니다'), isNull);
+    });
+  });
+
+  group('parseMerchant', () {
+    test('영수증/고객용/매출전표/신용승인/TEL/날짜 줄을 건너뛴다', () {
+      const text = '''
+      영수증 (고객용)
+      2026-12-18 15:30
+      매출전표
+      신용승인
+      TEL 051-123-4567
+      사업자번호 123-45-67890
+      부산 김밥천국
+      김밥 4,000
+      합계 8,500
+      ''';
+      expect(parseMerchant(text), '부산 김밥천국');
+    });
+
+    test('기호/숫자만 있는 줄은 상호명으로 쓰지 않는다', () {
+      const text = '''
+      --------------------
+      * 2026.12.18 *
+      ㈜좋은마트
+      ''';
+      expect(parseMerchant(text), '㈜좋은마트');
+    });
+
+    test('후보가 없으면 null', () {
+      expect(parseMerchant('영수증\nTEL 051-123-4567'), isNull);
+    });
+  });
+
+  group('suggestCategory', () {
+    test('키워드로 지출 종류를 추천한다', () {
+      expect(suggestCategory('SK주유소 휘발유'), 'fuel');
+      expect(suggestCategory('공영주차장'), 'parking');
+      expect(suggestCategory('김밥천국 식당'), 'meal');
+      expect(suggestCategory('GS25 편의점'), 'snack');
+      expect(suggestCategory('문구점'), 'other');
+    });
+  });
+}

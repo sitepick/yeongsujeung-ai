@@ -1,0 +1,16 @@
+# Flutter / Dart
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+build/
+*.iml
+.idea/
+.vscode/
+
+# Android (CI에서 생성)
+android/.gradle/
+android/local.properties
+android/key.properties
+*.jks
+*.keystore
