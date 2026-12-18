@@ -101,5 +101,18 @@ void main() {
       expect(suggestCategory('GS25 편의점'), 'snack');
       expect(suggestCategory('문구점'), 'other');
     });
+
+    test('한국 영수증 실무 키워드로 세부 추천한다', () {
+      expect(suggestCategory('GS칼텍스 셀프주유소 경유'), 'fuel');
+      expect(suggestCategory('전기차 급속충전 요금'), 'fuel');
+      expect(suggestCategory('하이패스 통행료'), 'fuel');
+      expect(suggestCategory('주차타워 2시간'), 'parking');
+      expect(suggestCategory('배달의민족 치킨'), 'meal');
+      expect(suggestCategory('스타벅스 카페 아메리카노'), 'meal');
+      expect(suggestCategory('CU 편의점 도시락'), 'snack');
+      expect(suggestCategory('이마트24 생수 과자'), 'snack');
+      expect(suggestCategory('다이소 생활용품'), 'other');
+      expect(suggestCategory('전기 자재 철물'), 'other');
+    });
   });
 }

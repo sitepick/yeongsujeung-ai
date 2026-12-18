@@ -8,11 +8,15 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart' show ShareParams, SharePlus;
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 
-import 'receipt_parser.dart';
 import 'error_messages.dart';
+import 'expense_export.dart';
+import 'expense_format.dart';
+import 'receipt_parser.dart';
 
 const supabaseUrl = String.fromEnvironment('SUPABASE_URL');
 const supabaseAnonKey = String.fromEnvironment('SUPABASE_ANON_KEY');
@@ -287,7 +291,7 @@ class _HomePageState extends State<HomePage> {
       final canSignOut = user != null && !user.isAnonymous;
       final pages = [
         _dashboard(),
-        ExpensesPage(key: ValueKey('list-$_refreshTick'), onRetry: _refreshAll),
+        ExpensesPage(key: ValueKey('list-$_refreshTick')),
         const ReceiptEntryPage(),
         StatisticsPage(key: ValueKey('stats-$_refreshTick'), onRetry: _refreshAll),
         const SettingsPage(),
@@ -354,8 +358,8 @@ class _HomePageState extends State<HomePage> {
               (r) => ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: Icon(r['expense_type'] == 'company' ? Icons.business : Icons.person),
-                title: Text((r['purpose'] ?? '용도 미입력').toString()),
-                subtitle: Text('${r['used_on']} · ${categoryLabel(r['category'])}'),
+                title: Text(purposeDisplayText(r['purpose']?.toString())),
+                subtitle: Text('${r['used_on']} · ${categoryDisplayLabel(r['category']?.toString(), r['purpose']?.toString())}'),
                 trailing: Text('₩${money.format((r['amount'] as num?)?.toInt() ?? 0)}'),
               ),
             ),
@@ -385,15 +389,6 @@ class _HomePageState extends State<HomePage> {
   );
 }
 
-String categoryLabel(String? c) => switch (c) {
-  'meal' => '식대',
-  'snack' => '간식',
-  'fuel' => '차량 유지비 · 주유',
-  'parking' => '차량 유지비 · 주차',
-  'other' => '기타',
-  _ => '미분류',
-};
-
 class ReceiptEntryPage extends StatefulWidget {
   const ReceiptEntryPage({super.key});
   @override
@@ -406,6 +401,7 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
   final amount = TextEditingController();
   final merchant = TextEditingController();
   final purpose = TextEditingController();
+  final directCategory = TextEditingController();
   final place = TextEditingController();
   final memo = TextEditingController();
   File? image;
@@ -421,6 +417,7 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
     amount.dispose();
     merchant.dispose();
     purpose.dispose();
+    directCategory.dispose();
     place.dispose();
     memo.dispose();
     super.dispose();
@@ -510,6 +507,8 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
       _showSnack(context, '회사 지출의 사용 장소를 입력해 주세요.');
       return;
     }
+    final directCategoryText = category == 'other' ? directCategory.text.trim() : '';
+    final storedPurpose = buildStoredPurpose(purpose.text.trim(), directCategory: directCategoryText);
     setState(() => busy = true);
     try {
       final user = db.auth.currentUser!;
@@ -538,7 +537,7 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
         'used_on': usedOn.text.trim(),
         'amount': amountToSave,
         'merchant_name': merchant.text.trim(),
-        'purpose': purpose.text.trim(),
+        'purpose': storedPurpose,
         'place': expenseType == 'company' ? place.text.trim() : null,
         'memo': expenseType == 'company' ? memo.text.trim() : null,
         'category': category,
@@ -555,6 +554,7 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
         amount.clear();
         merchant.clear();
         purpose.clear();
+        directCategory.clear();
         place.clear();
         memo.clear();
       });
@@ -606,16 +606,16 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
           child: ClipRRect(borderRadius: BorderRadius.circular(12), child: Image.file(image!, height: 150, fit: BoxFit.cover)),
         ),
       if (busy) const LinearProgressIndicator(),
-      if (scanned) const Text('영수증 글자 인식 완료 · 저장 전 내용을 확인하고 수정하세요.', style: TextStyle(color: Colors.green)),
-      _field('사용 날짜 (자동 인식 후 수정 가능)', usedOn, hint: '예: 2026-12-18'),
-      _field('금액 (자동 인식 후 수정 가능)', amount, numeric: true),
-      _field('영수증 상호명 (자동 인식)', merchant),
+      if (scanned) const Text('AI 판독 완료 · 저장 전 내용을 확인하고 수정하세요.', style: TextStyle(color: Colors.green)),
+      _field('사용 월 / 일 (AI 판독 · 수정 가능)', usedOn, hint: '예: 2026-12-18'),
+      _field('금액 (AI 판독 · 수정 가능)', amount, numeric: true),
+      _field('영수증 상호명 (AI 판독)', merchant),
       const SizedBox(height: 8),
       DropdownButtonFormField<String>(
-        // OCR로 추천 종류가 바뀌면 키가 바뀌어 새 추천값이 화면에 바로 반영된다.
+        // 자동 판독 종류가 바뀌면 키가 바뀌어 새 추천값이 화면에 바로 반영된다.
         key: ValueKey('category-$category'),
         initialValue: category,
-        decoration: const InputDecoration(labelText: '지출 종류 (자동 추천 · 수정 가능)', border: OutlineInputBorder()),
+        decoration: const InputDecoration(labelText: '지출 종류 (AI 판독 · 수정 가능)', border: OutlineInputBorder()),
         items: const [
           DropdownMenuItem(value: 'meal', child: Text('식대')),
           DropdownMenuItem(value: 'snack', child: Text('간식')),
@@ -625,6 +625,7 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
         ],
         onChanged: (v) => setState(() => category = v ?? 'other'),
       ),
+      if (category == 'other') _field('기타 지출 종류 (직접 입력)', directCategory, hint: '예: 세탁, 약국, 통신비'),
       _field('사용 용도 (직접 입력)', purpose, hint: '예: 점심 식사, 현장 소모품 구입'),
       if (expenseType == 'company') ...[
         _field('사용 장소 (직접 입력)', place, hint: '예: OO공장 전기실 / OO거래처'),
@@ -633,7 +634,7 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
       const SizedBox(height: 16),
       FilledButton.icon(onPressed: busy ? null : save, icon: const Icon(Icons.cloud_upload), label: Text(busy ? '저장 중...' : '확인하고 클라우드 저장')),
       const SizedBox(height: 8),
-      const Text('지출 종류는 영수증 문구를 바탕으로 한 1차 추천입니다. 최종 분류는 저장 전에 직접 확인할 수 있습니다.', style: TextStyle(fontSize: 12, color: Colors.grey)),
+      const Text('지출 종류는 영수증 문구를 바탕으로 한 AI 1차 판독입니다. 최종 분류는 저장 전에 직접 확인할 수 있습니다.', style: TextStyle(fontSize: 12, color: Colors.grey)),
     ],
   );
 
@@ -647,34 +648,249 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
   );
 }
 
-class ExpensesPage extends StatelessWidget {
-  const ExpensesPage({super.key, this.onRetry});
-  final VoidCallback? onRetry;
+enum _ExpensePeriod { thisMonth, lastMonth, custom }
+
+class ExpensesPage extends StatefulWidget {
+  const ExpensesPage({super.key});
   @override
-  Widget build(BuildContext context) => FutureBuilder(
-    future: db.from('expenses').select().order('used_on', ascending: false),
-    builder: (context, s) {
-      if (s.hasError) {
-        return _ErrorView(
-          message: _localizeGeneralError(s.error, fallback: '지출 내역을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.'),
-          onRetry: onRetry,
-        );
+  State<ExpensesPage> createState() => _ExpensesPageState();
+}
+
+class _ExpensesPageState extends State<ExpensesPage> {
+  _ExpensePeriod period = _ExpensePeriod.thisMonth;
+  DateTime? customStart;
+  DateTime? customEnd;
+  bool newestFirst = true;
+  bool exporting = false;
+  late Future<List<Map<String, dynamic>>> _future;
+
+  @override
+  void initState() {
+    super.initState();
+    _future = _load();
+  }
+
+  DateTime get _today {
+    final now = DateTime.now();
+    return DateTime(now.year, now.month, now.day);
+  }
+
+  (DateTime, DateTime) get _range {
+    final now = DateTime.now();
+    switch (period) {
+      case _ExpensePeriod.thisMonth:
+        return (DateTime(now.year, now.month, 1), DateTime(now.year, now.month + 1, 0));
+      case _ExpensePeriod.lastMonth:
+        return (DateTime(now.year, now.month - 1, 1), DateTime(now.year, now.month, 0));
+      case _ExpensePeriod.custom:
+        final start = customStart ?? DateTime(now.year, now.month, 1);
+        final end = customEnd ?? _today;
+        return start.isAfter(end) ? (end, start) : (start, end);
+    }
+  }
+
+  String _dateText(DateTime date) => DateFormat('yyyy-MM-dd').format(date);
+
+  Future<List<Map<String, dynamic>>> _load() async {
+    final (start, end) = _range;
+    final rows = await db
+        .from('expenses')
+        .select()
+        .gte('used_on', _dateText(start))
+        .lte('used_on', _dateText(end))
+        .order('used_on', ascending: !newestFirst)
+        .order('created_at', ascending: !newestFirst);
+    return List<Map<String, dynamic>>.from(rows as List);
+  }
+
+  void _reload() {
+    setState(() => _future = _load());
+  }
+
+  void _selectPeriod(_ExpensePeriod value) {
+    if (value == _ExpensePeriod.custom) {
+      _pickCustomRange();
+      return;
+    }
+    setState(() {
+      period = value;
+      _future = _load();
+    });
+  }
+
+  Future<void> _pickCustomRange() async {
+    final now = DateTime.now();
+    final initialStart = customStart ?? DateTime(now.year, now.month, 1);
+    final start = await showDatePicker(
+      context: context,
+      locale: const Locale('ko', 'KR'),
+      initialDate: initialStart,
+      firstDate: DateTime(2000),
+      lastDate: DateTime(2100),
+      helpText: '조회 시작일 선택',
+      cancelText: '취소',
+      confirmText: '다음',
+    );
+    if (start == null || !mounted) return;
+    final initialEnd = (customEnd != null && !customEnd!.isBefore(start)) ? customEnd! : start;
+    final end = await showDatePicker(
+      context: context,
+      locale: const Locale('ko', 'KR'),
+      initialDate: initialEnd,
+      firstDate: start,
+      lastDate: DateTime(2100),
+      helpText: '조회 종료일 선택',
+      cancelText: '취소',
+      confirmText: '확인',
+    );
+    if (end == null || !mounted) return;
+    setState(() {
+      period = _ExpensePeriod.custom;
+      customStart = start;
+      customEnd = end;
+      _future = _load();
+    });
+  }
+
+  Future<void> _exportExcel() async {
+    if (exporting) return;
+    setState(() => exporting = true);
+    try {
+      final rows = await _future;
+      if (!mounted) return;
+      if (rows.isEmpty) {
+        _showSnack(context, '선택한 기간에 내보낼 지출 내역이 없습니다.');
+        return;
       }
-      if (!s.hasData) return const Center(child: CircularProgressIndicator());
-      final rows = List<Map<String, dynamic>>.from(s.data as List);
-      return ListView(
-        children: rows.map((r) => ListTile(
-          leading: Icon(r['expense_type'] == 'company' ? Icons.business : Icons.person),
-          title: Text((r['purpose'] ?? '용도 미입력').toString()),
-          subtitle: Text(
-            '${r['used_on']} · ${r['merchant_name'] ?? ''} · ${categoryLabel(r['category'])}${r['place'] == null ? '' : '\n사용 장소: ${r['place']}'}',
-          ),
-          isThreeLine: r['place'] != null,
-          trailing: Text('₩${money.format((r['amount'] as num?)?.toInt() ?? 0)}'),
-        )).toList(),
+      final bytes = buildExpensesWorkbook(rows);
+      final dir = await getTemporaryDirectory();
+      final (start, end) = _range;
+      final file = File('${dir.path}/지출내역_${_dateText(start)}_${_dateText(end)}.xlsx');
+      await file.writeAsBytes(bytes, flush: true);
+      await SharePlus.instance.share(
+        ShareParams(
+          files: [XFile(file.path)],
+          text: '지출 내역 엑셀 파일',
+          title: '지출 내역 공유',
+        ),
       );
-    },
-  );
+      if (!mounted) return;
+      _showSnack(context, '엑셀 파일을 만들었습니다. 공유 화면에서 저장하거나 보낼 수 있습니다.');
+    } catch (e) {
+      debugPrint('엑셀 내보내기 오류: $e');
+      if (!mounted) return;
+      _showSnack(context, _localizeGeneralError(e, fallback: '엑셀 파일을 만들지 못했습니다. 잠시 후 다시 시도해 주세요.'));
+    } finally {
+      if (mounted) setState(() => exporting = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final (start, end) = _range;
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SegmentedButton<_ExpensePeriod>(
+                segments: const [
+                  ButtonSegment(value: _ExpensePeriod.thisMonth, label: Text('이번 달')),
+                  ButtonSegment(value: _ExpensePeriod.lastMonth, label: Text('지난달')),
+                  ButtonSegment(value: _ExpensePeriod.custom, label: Text('직접 선택')),
+                ],
+                selected: {period},
+                onSelectionChanged: (v) => _selectPeriod(v.first),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(child: Text('조회 기간: ${_dateText(start)} ~ ${_dateText(end)}')),
+                  TextButton.icon(
+                    onPressed: _reload,
+                    icon: const Icon(Icons.refresh, size: 18),
+                    label: const Text('새로고침'),
+                  ),
+                ],
+              ),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () {
+                        setState(() {
+                          newestFirst = !newestFirst;
+                          _future = _load();
+                        });
+                      },
+                      icon: Icon(newestFirst ? Icons.arrow_downward : Icons.arrow_upward, size: 18),
+                      label: Text(newestFirst ? '정렬: 최신순' : '정렬: 오래된순'),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed: exporting ? null : _exportExcel,
+                      icon: const Icon(Icons.table_view, size: 18),
+                      label: Text(exporting ? '엑셀 만드는 중...' : '엑셀(.xlsx) 내보내기'),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const Divider(height: 1),
+        Expanded(
+          child: FutureBuilder<List<Map<String, dynamic>>>(
+            future: _future,
+            builder: (context, s) {
+              if (s.hasError) {
+                return _ErrorView(
+                  message: _localizeGeneralError(s.error, fallback: '지출 내역을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.'),
+                  onRetry: _reload,
+                );
+              }
+              if (!s.hasData) return const Center(child: CircularProgressIndicator());
+              final rows = s.data!;
+              if (rows.isEmpty) {
+                return const Center(child: Text('선택한 기간에 지출 내역이 없습니다.'));
+              }
+              final total = rows.fold<int>(0, (a, r) => a + ((r['amount'] as num?)?.toInt() ?? 0));
+              return RefreshIndicator(
+                onRefresh: () async => _reload(),
+                child: ListView(
+                  children: [
+                    ...rows.map(
+                      (r) => ListTile(
+                        leading: Icon(r['expense_type'] == 'company' ? Icons.business : Icons.person),
+                        title: Text(purposeDisplayText(r['purpose']?.toString())),
+                        subtitle: Text(
+                          '${r['used_on']} · ${r['merchant_name'] ?? ''} · ${categoryDisplayLabel(r['category']?.toString(), r['purpose']?.toString())}${r['place'] == null ? '' : '\n사용 장소: ${r['place']}'}',
+                        ),
+                        isThreeLine: r['place'] != null,
+                        trailing: Text('₩${money.format((r['amount'] as num?)?.toInt() ?? 0)}'),
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+                      child: Text(
+                        '합계: ₩${money.format(total)} · ${rows.length}건',
+                        textAlign: TextAlign.end,
+                        style: const TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
 }
 
 class StatisticsPage extends StatelessWidget {

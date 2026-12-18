@@ -202,10 +202,48 @@ String? parseMerchant(String text) {
 }
 
 /// OCR 문구를 바탕으로 지출 종류를 1차 추천한다.
+///
+/// 영수증에 자주 나오는 한국 가맹점·품목 키워드를 기준으로 판단한다.
+/// 우선순위: 주유·충전 → 주차 → 명확한 기타(문구·자재·의약 등) → 간식(편의점·마트) → 식대(식당·카페·배달)
 String suggestCategory(String text) {
-  if (RegExp(r'주유|휘발유|경유|충전소|주유소|LPG', caseSensitive: false).hasMatch(text)) return 'fuel';
-  if (RegExp(r'주차|파킹').hasMatch(text)) return 'parking';
-  if (RegExp(r'식당|음식점|한식|중식|일식|분식|카페|식사|레스토랑|커피|베이커리').hasMatch(text)) return 'meal';
-  if (RegExp(r'편의점|마트|과자|음료|스낵|슈퍼|\bCU\b|GS25|세븐일레븐').hasMatch(text)) return 'snack';
+  // 1) 차량 유지비 · 주유 / 전기차 충전 / 하이패스
+  if (RegExp(
+    r'주유|주유소|휘발유|경유|고급유|등유|LPG|가스충전|충전소|전기차\s*충전|급속\s*충전|완속\s*충전|충전요금|'
+    r'S-?OIL|에스오일|GS칼텍스|SK에너지|현대오일뱅크|알뜰주유|하이패스|통행료|톨게이트',
+    caseSensitive: false,
+  ).hasMatch(text)) {
+    return 'fuel';
+  }
+
+  // 2) 차량 유지비 · 주차
+  if (RegExp(r'주차|파킹|발렛|공영주차|주차타워').hasMatch(text)) return 'parking';
+
+  // 3) 생활용품·문구·자재·의약품 등 명확히 기타인 가맹점
+  if (RegExp(
+    r'다이소|DAISO|문구|복사|인쇄|제본|자재|철물|공구|건재|전기\s*재료|약국|의원|병원|한의원|치과|세탁|크리닝|택배|우체국|'
+    r'가스\s*요금|전기\s*요금|수도\s*요금|관리비|통신비|휴대폰\s*요금|인터넷\s*요금|보험료',
+    caseSensitive: false,
+  ).hasMatch(text)) {
+    return 'other';
+  }
+
+  // 4) 간식 · 편의점 · 마트
+  if (RegExp(
+    r'편의점|마트|슈퍼|과자|음료|스낵|아이스크림|초콜릿|젤리|캔디|사탕|생수|탄산|컵라면|즉석식품|'
+    r'세븐일레븐|이마트24|미니스톱|스토어24',
+  ).hasMatch(text)) {
+    return 'snack';
+  }
+  if (RegExp(r'\bCU\b|\bGS25\b').hasMatch(text)) return 'snack';
+
+  // 5) 식대 · 식당 · 카페 · 배달
+  if (RegExp(
+    r'식당|음식점|한식|중식|일식|양식|분식|카페|커피|식사|레스토랑|베이커리|제과|빵집|베이글|디저트|브런치|'
+    r'김밥|라면|우동|돈까스|돈가스|초밥|스시|횟집|국밥|찌개|백반|한정식|구이|고깃집|정육식당|치킨|피자|버거|햄버거|파스타|'
+    r'떡볶이|만두|호프|주점|포차|뷔페|도시락|죽집|설렁탕|곰탕|삼겹살|냉면|샐러드|'
+    r'배달|배민|배달의민족|쿠팡이츠|요기요|땡겨요',
+  ).hasMatch(text)) {
+    return 'meal';
+  }
   return 'other';
 }
