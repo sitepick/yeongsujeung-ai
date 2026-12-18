@@ -27,7 +27,10 @@ ReceiptAiResult _aiResult({
 const MethodChannel _mlkitChannel = MethodChannel('google_mlkit_text_recognizer');
 int _recognizeCalls = 0;
 
-Future<void> _openEntryWithPhoto(WidgetTester tester) async {
+Future<void> _openEntry(
+  WidgetTester tester, {
+  Future<XFile?> Function(ImageSource source)? pickImageOverride,
+}) async {
   tester.view.physicalSize = const Size(1200, 3000);
   tester.view.devicePixelRatio = 1.0;
   addTearDown(tester.view.resetPhysicalSize);
@@ -39,11 +42,16 @@ Future<void> _openEntryWithPhoto(WidgetTester tester) async {
         body: ReceiptEntryPage(
           mode: AppMode.personal,
           // 테스트에서는 카메라/갤러리 플러그인 대신 가짜 사진 경로를 돌려준다.
-          pickImageOverride: (_) async => XFile('/tmp/receipt-ai-test-receipt.jpg'),
+          pickImageOverride: pickImageOverride ?? (_) async => XFile('/tmp/receipt-ai-test-receipt.jpg'),
         ),
       ),
     ),
   );
+  await tester.pumpAndSettle();
+}
+
+Future<void> _openEntryWithPhoto(WidgetTester tester) async {
+  await _openEntry(tester);
   await tester.tap(find.widgetWithText(OutlinedButton, '사진 불러오기'));
   await tester.pumpAndSettle();
 }
@@ -81,7 +89,7 @@ void main() {
   });
 
   group('ReceiptScanButtons', () {
-    testWidgets('무료 빠른 판독과 AI 정밀 판독 버튼, 광고 안내 문구가 나란히 보인다', (tester) async {
+    testWidgets('빠른 판독·AI 정밀 판독 버튼과 보조 문구가 나란히 보이고 이모지 없이 아이콘만 쓴다', (tester) async {
       var fast = 0;
       var ai = 0;
       await tester.pumpWidget(
@@ -94,12 +102,21 @@ void main() {
           ),
         ),
       );
-      expect(find.text('⚡ 빠른 판독 (무료)'), findsOneWidget);
-      expect(find.text('✨ AI 정밀 판독'), findsOneWidget);
+      expect(find.text('빠른 판독'), findsOneWidget);
+      expect(find.text('AI 정밀 판독'), findsOneWidget);
+      expect(find.text('무료 기본 스캐너'), findsOneWidget);
       expect(find.text('광고 보고 99% 정확 판독'), findsOneWidget);
+      // 이모지는 텍스트에서 빠지고 아이콘만 남는다.
+      expect(find.textContaining('⚡'), findsNothing);
+      expect(find.textContaining('✨'), findsNothing);
+      expect(find.byIcon(Icons.bolt), findsOneWidget);
+      expect(find.byIcon(Icons.auto_awesome), findsOneWidget);
+      // 두 버튼 라벨은 한 줄로 고정한다.
+      expect(tester.widget<Text>(find.text('빠른 판독')).maxLines, 1);
+      expect(tester.widget<Text>(find.text('AI 정밀 판독')).maxLines, 1);
 
-      await tester.tap(find.text('⚡ 빠른 판독 (무료)'));
-      await tester.tap(find.text('✨ AI 정밀 판독'));
+      await tester.tap(find.text('빠른 판독'));
+      await tester.tap(find.text('AI 정밀 판독'));
       expect(fast, 1);
       expect(ai, 1);
     });
@@ -111,8 +128,8 @@ void main() {
       expect(_recognizeCalls, 1);
       expect(find.text('빠른판독매장'), findsOneWidget);
       expect(find.text('9,000'), findsOneWidget);
-      expect(find.text('⚡ 빠른 판독 (무료)'), findsOneWidget);
-      expect(find.text('✨ AI 정밀 판독'), findsOneWidget);
+      expect(find.text('빠른 판독'), findsOneWidget);
+      expect(find.text('AI 정밀 판독'), findsOneWidget);
       expect(find.text('광고 보고 99% 정확 판독'), findsOneWidget);
     });
 
@@ -122,7 +139,7 @@ void main() {
       AdService.showRewardedAdOverride = () async => RewardedAdResult.rewarded;
       ReceiptAiService.analyzeOverride = () async => _aiResult();
 
-      await tester.tap(find.text('✨ AI 정밀 판독'));
+      await tester.tap(find.text('AI 정밀 판독'));
       await tester.pumpAndSettle();
 
       expect(find.text('2026-12-18'), findsOneWidget);
@@ -148,7 +165,7 @@ void main() {
         purpose: '감기약',
       );
 
-      await tester.tap(find.text('✨ AI 정밀 판독'));
+      await tester.tap(find.text('AI 정밀 판독'));
       await tester.pumpAndSettle();
 
       expect(find.text('8,000'), findsOneWidget);
@@ -165,7 +182,7 @@ void main() {
       AdService.showRewardedAdOverride = () async => RewardedAdResult.dismissed;
       ReceiptAiService.analyzeOverride = () async => _aiResult();
 
-      await tester.tap(find.text('✨ AI 정밀 판독'));
+      await tester.tap(find.text('AI 정밀 판독'));
       await tester.pumpAndSettle();
 
       expect(find.text('광고를 끝까지 시청해야 AI 정밀 판독을 사용할 수 있습니다.'), findsOneWidget);
@@ -180,7 +197,7 @@ void main() {
 
       AdService.showRewardedAdOverride = () async => RewardedAdResult.unavailable;
 
-      await tester.tap(find.text('✨ AI 정밀 판독'));
+      await tester.tap(find.text('AI 정밀 판독'));
       await tester.pumpAndSettle();
 
       expect(
@@ -189,7 +206,7 @@ void main() {
       );
       // 실패 후에도 버튼은 다시 누를 수 있는 상태로 돌아온다.
       final button = tester.widget<FilledButton>(
-        find.ancestor(of: find.text('✨ AI 정밀 판독'), matching: find.byType(FilledButton)),
+        find.ancestor(of: find.text('AI 정밀 판독'), matching: find.byType(FilledButton)),
       );
       expect(button.onPressed, isNotNull);
     });
@@ -201,7 +218,7 @@ void main() {
       ReceiptAiService.analyzeOverride = () async =>
           throw const ReceiptAiException('AI 정밀 판독 서버에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.');
 
-      await tester.tap(find.text('✨ AI 정밀 판독'));
+      await tester.tap(find.text('AI 정밀 판독'));
       await tester.pumpAndSettle();
 
       expect(
@@ -209,7 +226,7 @@ void main() {
         findsOneWidget,
       );
       final button = tester.widget<FilledButton>(
-        find.ancestor(of: find.text('✨ AI 정밀 판독'), matching: find.byType(FilledButton)),
+        find.ancestor(of: find.text('AI 정밀 판독'), matching: find.byType(FilledButton)),
       );
       expect(button.onPressed, isNotNull);
     });
@@ -217,10 +234,168 @@ void main() {
     testWidgets('무료 빠른 판독 버튼을 누르면 온디바이스 판독을 다시 실행한다', (tester) async {
       await _openEntryWithPhoto(tester);
       expect(_recognizeCalls, 1);
-      await tester.tap(find.text('⚡ 빠른 판독 (무료)'));
+      await tester.tap(find.text('빠른 판독'));
       await tester.pumpAndSettle();
       expect(_recognizeCalls, 2);
       expect(find.text('빠른판독매장'), findsOneWidget);
+      // 사진이 이미 있으면 선택 시트 없이 바로 재판독한다.
+      expect(find.text('영수증 사진 가져오기'), findsNothing);
+    });
+
+    testWidgets('미리보기 사진을 탭하면 전체 화면 뷰어에서 확대·축소할 수 있고 닫기 X로 돌아온다', (tester) async {
+      await _openEntryWithPhoto(tester);
+      expect(find.text('전체 보기'), findsOneWidget);
+
+      await tester.tap(find.text('전체 보기'));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(FullScreenImageViewer), findsOneWidget);
+      final viewer = tester.widget<InteractiveViewer>(find.byType(InteractiveViewer));
+      expect(viewer.minScale, 0.8);
+      expect(viewer.maxScale, 4.0);
+      expect(find.byIcon(Icons.close), findsOneWidget);
+
+      await tester.tap(find.byIcon(Icons.close));
+      await tester.pumpAndSettle();
+      expect(find.byType(FullScreenImageViewer), findsNothing);
+      expect(find.text('빠른 판독'), findsOneWidget);
+    });
+
+    testWidgets('FullScreenImageViewer는 검은 배경에 InteractiveViewer(0.8~4.0)와 닫기 버튼을 보여 준다', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: Center(
+                child: ElevatedButton(
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const FullScreenImageViewer(image: ColoredBox(color: Colors.white)),
+                    ),
+                  ),
+                  child: const Text('열기'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('열기'));
+      await tester.pumpAndSettle();
+
+      final scaffold = tester.widget<Scaffold>(find.byType(Scaffold).last);
+      expect(scaffold.backgroundColor, Colors.black);
+      final viewer = tester.widget<InteractiveViewer>(find.byType(InteractiveViewer));
+      expect(viewer.minScale, 0.8);
+      expect(viewer.maxScale, 4.0);
+      await tester.tap(find.byIcon(Icons.close));
+      await tester.pumpAndSettle();
+      expect(find.byType(FullScreenImageViewer), findsNothing);
+    });
+  });
+
+  group('사진 없을 때 판독 버튼', () {
+    testWidgets('사진이 없어도 촬영/불러오기 버튼 아래에 두 판독 버튼이 항상 보인다', (tester) async {
+      await _openEntry(tester);
+      expect(find.text('영수증 촬영'), findsOneWidget);
+      expect(find.text('사진 불러오기'), findsOneWidget);
+      expect(find.text('빠른 판독'), findsOneWidget);
+      expect(find.text('AI 정밀 판독'), findsOneWidget);
+      expect(find.text('무료 기본 스캐너'), findsOneWidget);
+      expect(find.text('광고 보고 99% 정확 판독'), findsOneWidget);
+      // 미리보기 사진이 없으니 촬영/불러오기 버튼 바로 아래에 놓인다.
+      expect(
+        tester.getTopLeft(find.text('빠른 판독')).dy,
+        greaterThan(tester.getBottomLeft(find.text('사진 불러오기')).dy),
+      );
+    });
+
+    testWidgets('사진 없이 무료 빠른 판독을 누르면 선택 시트가 뜨고, 사진 불러오기를 고르면 바로 빠른 판독한다', (tester) async {
+      final sources = <ImageSource>[];
+      await _openEntry(tester, pickImageOverride: (source) async {
+        sources.add(source);
+        return XFile('/tmp/receipt-ai-test-receipt.jpg');
+      });
+      expect(_recognizeCalls, 0);
+
+      await tester.tap(find.text('빠른 판독'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('영수증 사진 가져오기'), findsOneWidget);
+      expect(find.widgetWithText(ListTile, '영수증 촬영'), findsOneWidget);
+      expect(find.widgetWithText(ListTile, '사진 불러오기'), findsOneWidget);
+
+      await tester.tap(find.widgetWithText(ListTile, '사진 불러오기'));
+      await tester.pumpAndSettle();
+
+      expect(sources, [ImageSource.gallery]);
+      expect(_recognizeCalls, 1);
+      expect(find.text('영수증 사진 가져오기'), findsNothing);
+      expect(find.text('빠른판독매장'), findsOneWidget);
+      expect(find.text('9,000'), findsOneWidget);
+      expect(find.text('빠른 판독'), findsOneWidget);
+      expect(find.text('AI 정밀 판독'), findsOneWidget);
+    });
+
+    testWidgets('사진 없이 무료 빠른 판독에서 영수증 촬영을 고르면 카메라로 가져와 빠른 판독한다', (tester) async {
+      final sources = <ImageSource>[];
+      await _openEntry(tester, pickImageOverride: (source) async {
+        sources.add(source);
+        return XFile('/tmp/receipt-ai-test-receipt.jpg');
+      });
+
+      await tester.tap(find.text('빠른 판독'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(ListTile, '영수증 촬영'));
+      await tester.pumpAndSettle();
+
+      expect(sources, [ImageSource.camera]);
+      expect(_recognizeCalls, 1);
+      expect(find.text('빠른판독매장'), findsOneWidget);
+    });
+
+    testWidgets('사진 없이 AI 정밀 판독을 누르면 선택 시트가 뜨고, 사진을 가져온 뒤 광고 시청 후 AI 판독을 실행한다', (tester) async {
+      final sources = <ImageSource>[];
+      await _openEntry(tester, pickImageOverride: (source) async {
+        sources.add(source);
+        return XFile('/tmp/receipt-ai-test-receipt.jpg');
+      });
+      AdService.showRewardedAdOverride = () async => RewardedAdResult.rewarded;
+      ReceiptAiService.analyzeOverride = () async => _aiResult();
+      expect(_recognizeCalls, 0);
+
+      await tester.tap(find.text('AI 정밀 판독'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('영수증 사진 가져오기'), findsOneWidget);
+      await tester.tap(find.widgetWithText(ListTile, '사진 불러오기'));
+      await tester.pumpAndSettle();
+
+      expect(sources, [ImageSource.gallery]);
+      // 사진이 없을 때 AI 정밀 판독은 무료 빠른 판독을 거치지 않고 바로 실행된다.
+      expect(_recognizeCalls, 0);
+      expect(find.text('영수증 사진 가져오기'), findsNothing);
+      expect(find.text('2026-12-18'), findsOneWidget);
+      expect(find.text('18,000'), findsOneWidget);
+      expect(find.text('알콩달콩순두부'), findsOneWidget);
+      expect(find.text('AI 정밀 판독 결과를 채웠습니다. 저장 전에 내용을 확인해 주세요.'), findsOneWidget);
+    });
+
+    testWidgets('사진 없이 AI 정밀 판독 시트에서 닫으면 아무것도 실행하지 않는다', (tester) async {
+      final sources = <ImageSource>[];
+      await _openEntry(tester, pickImageOverride: (source) async {
+        sources.add(source);
+        return XFile('/tmp/receipt-ai-test-receipt.jpg');
+      });
+      await tester.tap(find.text('AI 정밀 판독'));
+      await tester.pumpAndSettle();
+      expect(find.text('영수증 사진 가져오기'), findsOneWidget);
+      // 시트 바깥을 눌러 닫는다.
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+      expect(find.text('영수증 사진 가져오기'), findsNothing);
+      expect(sources, isEmpty);
+      expect(_recognizeCalls, 0);
     });
   });
 

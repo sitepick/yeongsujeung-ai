@@ -591,6 +591,15 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
   int get amountValue => int.tryParse(amount.text.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
 
   Future<void> choose(ImageSource source) async {
+    final loaded = await _loadImage(source);
+    if (!loaded) return;
+    // 사진을 선택/촬영하면 기존처럼 온디바이스 무료 빠른 판독을 즉시 자동 실행한다.
+    await _runFastScan();
+  }
+
+  /// 사진 소스(카메라/갤러리)로 영수증 사진을 가져와 미리보기 상태에 반영한다.
+  /// 사진을 가져오지 못하거나 사용자가 취소하면 false를 돌려준다.
+  Future<bool> _loadImage(ImageSource source) async {
     XFile? picked;
     try {
       picked = widget.pickImageOverride != null
@@ -614,17 +623,84 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
           ),
         );
       }
-      return;
+      return false;
     }
     final x = picked;
-    if (x == null || !mounted) return;
+    if (x == null || !mounted) return false;
     setState(() {
       image = File(x.path);
       scanned = false;
       aiFilled = false;
     });
-    // 사진을 선택/촬영하면 기존처럼 온디바이스 무료 빠른 판독을 즉시 자동 실행한다.
-    await _runFastScan();
+    return true;
+  }
+
+  /// 사진이 아직 없을 때 판독 버튼을 누르면 영수증 촬영 / 사진 불러오기 중 하나를 고르는 하단 시트를 띄운다.
+  Future<ImageSource?> _pickImageSourceFromSheet() {
+    return showModalBottomSheet<ImageSource>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(20, 4, 20, 8),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text('영수증 사진 가져오기', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+              ),
+            ),
+            ListTile(
+              leading: const Icon(Icons.camera_alt),
+              title: const Text('영수증 촬영'),
+              onTap: () => Navigator.of(sheetContext).pop(ImageSource.camera),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo),
+              title: const Text('사진 불러오기'),
+              onTap: () => Navigator.of(sheetContext).pop(ImageSource.gallery),
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 사진이 없을 때 판독 버튼에서 호출한다.
+  /// 시트로 촬영/불러오기 소스를 고른 뒤 사진을 가져와 선택한 판독을 바로 실행한다.
+  Future<void> _chooseSourceAndScan({required bool ai}) async {
+    if (busy || aiBusy) return;
+    final source = await _pickImageSourceFromSheet();
+    if (source == null || !mounted) return;
+    final loaded = await _loadImage(source);
+    if (!loaded || !mounted) return;
+    if (ai) {
+      await runAiScan();
+    } else {
+      await _runFastScan();
+    }
+  }
+
+  /// 미리보기 사진을 탭했을 때 전체 화면에서 확대·축소해 볼 수 있는 뷰어를 연다.
+  void _openFullScreenImage() {
+    final file = image;
+    if (file == null) return;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        fullscreenDialog: true,
+        builder: (_) => FullScreenImageViewer(
+          image: Image.file(
+            file,
+            fit: BoxFit.contain,
+            errorBuilder: (context, error, stackTrace) => const Center(
+              child: Text('사진을 표시하지 못했습니다.', style: TextStyle(color: Colors.white)),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   /// 온디바이스 ML Kit 무료 빠른 판독을 실행해 규칙 기반으로 칸을 채운다.
@@ -883,29 +959,49 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
       if (image != null)
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 12),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(12),
-            child: Image.file(
-              image!,
-              height: 150,
-              fit: BoxFit.cover,
-              errorBuilder: (context, error, stackTrace) => const SizedBox(
-                height: 150,
-                child: Center(child: Text('사진을 표시하지 못했습니다.')),
+          child: GestureDetector(
+            onTap: _openFullScreenImage,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: Stack(
+                alignment: Alignment.bottomRight,
+                children: [
+                  SizedBox(
+                    width: double.infinity,
+                    child: Image.file(
+                      image!,
+                      height: 150,
+                      fit: BoxFit.cover,
+                      errorBuilder: (context, error, stackTrace) => const SizedBox(
+                        height: 150,
+                        child: Center(child: Text('사진을 표시하지 못했습니다.')),
+                      ),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.all(8),
+                    child: fullScreenHintBadge(),
+                  ),
+                ],
               ),
             ),
           ),
-        ),
-      if (image != null) ...[
-        // 사진 미리보기 바로 아래에 무료 빠른 판독 / 광고 시청 AI 정밀 판독 버튼을 나란히 둔다.
-        ReceiptScanButtons(
-          busy: busy,
-          aiBusy: aiBusy,
-          onFastScan: (busy || aiBusy) ? null : _runFastScan,
-          onAiScan: (busy || aiBusy) ? null : runAiScan,
-        ),
-        const SizedBox(height: 8),
-      ],
+        )
+      else
+        const SizedBox(height: 12),
+      // 사진 미리보기 바로 아래(사진이 없으면 촬영/불러오기 버튼 바로 아래)에
+      // 무료 빠른 판독 / 광고 시청 AI 정밀 판독 버튼을 항상 나란히 둔다.
+      ReceiptScanButtons(
+        busy: busy,
+        aiBusy: aiBusy,
+        onFastScan: (busy || aiBusy)
+            ? null
+            : (image == null ? () => _chooseSourceAndScan(ai: false) : _runFastScan),
+        onAiScan: (busy || aiBusy)
+            ? null
+            : (image == null ? () => _chooseSourceAndScan(ai: true) : runAiScan),
+      ),
+      const SizedBox(height: 8),
       if (busy || aiBusy) const LinearProgressIndicator(),
       if (aiFilled)
         const Text('✨ AI 정밀 판독 완료 · 저장 전 내용을 확인하고 수정하세요.', style: TextStyle(color: Colors.green))
@@ -950,9 +1046,9 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
   );
 }
 
-/// 영수증 사진 미리보기 아래에 나란히 표시되는 두 판독 버튼.
-/// 1) ⚡ 빠른 판독 (무료) — 온디바이스 ML Kit 재판독
-/// 2) ✨ AI 정밀 판독 — 보상형 광고 시청 후 Gemini 정밀 판독
+/// 영수증 사진 미리보기 아래(사진이 없으면 촬영/불러오기 버튼 바로 아래)에 나란히 표시되는 두 판독 버튼.
+/// 1) 빠른 판독 — 온디바이스 ML Kit 재판독 (무료 기본 스캐너)
+/// 2) AI 정밀 판독 — 보상형 광고 시청 후 Gemini 정밀 판독
 class ReceiptScanButtons extends StatelessWidget {
   const ReceiptScanButtons({
     super.key,
@@ -973,12 +1069,28 @@ class ReceiptScanButtons extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Expanded(
-          child: OutlinedButton.icon(
-            onPressed: onFastScan,
-            icon: busy
-                ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                : const Icon(Icons.flash_on),
-            label: const Text('⚡ 빠른 판독 (무료)', textAlign: TextAlign.center),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              OutlinedButton.icon(
+                onPressed: onFastScan,
+                icon: busy
+                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.bolt),
+                label: const Text(
+                  '빠른 판독',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                ),
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                '무료 기본 스캐너',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 11, color: Colors.grey),
+              ),
+            ],
           ),
         ),
         const SizedBox(width: 8),
@@ -991,7 +1103,12 @@ class ReceiptScanButtons extends StatelessWidget {
                 icon: aiBusy
                     ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
                     : const Icon(Icons.auto_awesome),
-                label: const Text('✨ AI 정밀 판독', textAlign: TextAlign.center),
+                label: const Text(
+                  'AI 정밀 판독',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                ),
               ),
               const SizedBox(height: 4),
               const Text(
@@ -1003,6 +1120,59 @@ class ReceiptScanButtons extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// 영수증 사진 미리보기 위에 올려 두는 작은 '전체 보기' 힌트 배지.
+Widget fullScreenHintBadge() => Container(
+  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+  decoration: BoxDecoration(
+    color: Colors.black54,
+    borderRadius: BorderRadius.circular(12),
+  ),
+  child: const Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Icon(Icons.zoom_in, size: 14, color: Colors.white),
+      SizedBox(width: 4),
+      Text('전체 보기', style: TextStyle(fontSize: 11, color: Colors.white)),
+    ],
+  ),
+);
+
+/// 영수증 이미지를 검은 배경의 전체 화면에서 확대·축소(핀치 줌)해 볼 수 있는 뷰어.
+/// 우상단 X 버튼(또는 시스템 뒤로 가기)으로 닫는다.
+class FullScreenImageViewer extends StatelessWidget {
+  const FullScreenImageViewer({super.key, required this.image});
+
+  final Widget image;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(
+        backgroundColor: Colors.black,
+        foregroundColor: Colors.white,
+        elevation: 0,
+        automaticallyImplyLeading: false,
+        title: const Text('영수증 사진'),
+        actions: [
+          IconButton(
+            tooltip: '닫기',
+            icon: const Icon(Icons.close),
+            onPressed: () => Navigator.of(context).maybePop(),
+          ),
+        ],
+      ),
+      body: SafeArea(
+        child: InteractiveViewer(
+          minScale: 0.8,
+          maxScale: 4.0,
+          child: Center(child: image),
+        ),
+      ),
     );
   }
 }
@@ -1467,6 +1637,26 @@ class _ExpenseDetailPageState extends State<ExpenseDetailPage> {
     }
   }
 
+  void _openFullScreenImage(String url) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        fullscreenDialog: true,
+        builder: (_) => FullScreenImageViewer(
+          image: Image.network(
+            url,
+            fit: BoxFit.contain,
+            loadingBuilder: (context, widget, progress) => progress == null
+                ? widget
+                : const Center(child: CircularProgressIndicator(color: Colors.white)),
+            errorBuilder: (context, error, stackTrace) => const Center(
+              child: Text('영수증 사진을 불러오지 못했습니다.', style: TextStyle(color: Colors.white)),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _receiptPreview() {
     final Widget child;
     if (imageLoading) {
@@ -1479,26 +1669,42 @@ class _ExpenseDetailPageState extends State<ExpenseDetailPage> {
         ],
       );
     } else if (imageUrl != null) {
-      child = Image.network(
-        imageUrl!,
-        height: 220,
-        fit: BoxFit.contain,
-        loadingBuilder: (context, widget, progress) => progress == null
-            ? widget
-            : const SizedBox(
+      final url = imageUrl!;
+      child = GestureDetector(
+        onTap: () => _openFullScreenImage(url),
+        child: SizedBox(
+          width: double.infinity,
+          child: Stack(
+            alignment: Alignment.bottomRight,
+            children: [
+              Image.network(
+                url,
                 height: 220,
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    CircularProgressIndicator(),
-                    SizedBox(height: 8),
-                    Text('영수증 사진을 불러오는 중입니다...'),
-                  ],
+                fit: BoxFit.contain,
+                loadingBuilder: (context, widget, progress) => progress == null
+                    ? widget
+                    : const SizedBox(
+                        height: 220,
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            CircularProgressIndicator(),
+                            SizedBox(height: 8),
+                            Text('영수증 사진을 불러오는 중입니다...'),
+                          ],
+                        ),
+                      ),
+                errorBuilder: (context, error, stackTrace) => const SizedBox(
+                  height: 120,
+                  child: Center(child: Text('영수증 사진을 불러오지 못했습니다.')),
                 ),
               ),
-        errorBuilder: (context, error, stackTrace) => const SizedBox(
-          height: 120,
-          child: Center(child: Text('영수증 사진을 불러오지 못했습니다.')),
+              Padding(
+                padding: const EdgeInsets.all(8),
+                child: fullScreenHintBadge(),
+              ),
+            ],
+          ),
         ),
       );
     } else {
