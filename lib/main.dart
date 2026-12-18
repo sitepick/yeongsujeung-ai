@@ -12,15 +12,17 @@ import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart' show ShareParams, SharePlus;
 import 'package:supabase_flutter/supabase_flutter.dart';
-import 'package:uuid/uuid.dart';
 
 import 'ad_service.dart';
+import 'ai_credit_store.dart';
 import 'error_messages.dart';
 import 'expense_export.dart';
 import 'expense_format.dart';
 import 'receipt_ai.dart';
 import 'receipt_ai_service.dart';
+import 'receipt_batch.dart';
 import 'receipt_parser.dart';
+import 'receipt_save.dart';
 
 const supabaseUrl = String.fromEnvironment('SUPABASE_URL');
 const supabaseAnonKey = String.fromEnvironment('SUPABASE_ANON_KEY');
@@ -47,15 +49,7 @@ void _showSnack(BuildContext context, String message) {
 }
 
 /// 사용 날짜가 실제 달력에 있는 'YYYY-MM-DD' 형식인지 확인한다.
-bool _isValidDate(String text) {
-  final match = RegExp(r'^(\d{4})-(\d{2})-(\d{2})$').firstMatch(text);
-  if (match == null) return false;
-  final year = int.parse(match.group(1)!);
-  final month = int.parse(match.group(2)!);
-  final day = int.parse(match.group(3)!);
-  final date = DateTime(year, month, day);
-  return date.year == year && date.month == month && date.day == day;
-}
+bool _isValidDate(String text) => isValidReceiptDate(text);
 
 /// 개인 지출 관리 모드와 회사 지출 관리 모드.
 enum AppMode { personal, company }
@@ -432,7 +426,7 @@ class _HomePageState extends State<HomePage> {
       final pages = [
         _dashboard(),
         ExpensesPage(key: ValueKey('list-${mode.name}-$_refreshTick'), mode: mode, onChanged: _refreshAll),
-        ReceiptEntryPage(key: ValueKey('entry-${mode.name}'), mode: mode),
+        ReceiptEntryPage(key: ValueKey('entry-${mode.name}'), mode: mode, onChanged: _refreshAll),
         StatisticsPage(key: ValueKey('stats-${mode.name}-$_refreshTick'), mode: mode),
         const SettingsPage(),
       ];
@@ -547,14 +541,35 @@ class _HomePageState extends State<HomePage> {
 }
 
 class ReceiptEntryPage extends StatefulWidget {
-  const ReceiptEntryPage({super.key, required this.mode, this.pickImageOverride});
+  const ReceiptEntryPage({
+    super.key,
+    required this.mode,
+    this.pickImageOverride,
+    this.pickImagesOverride,
+    this.onChanged,
+  });
   final AppMode mode;
 
-  /// 위젯 테스트에서 카메라/갤러리 플러그인 없이 사진 선택을 흉내 낼 때 사용한다.
+  /// 위젯 테스트에서 카메라/갤러리 플러그인 없이 사진 선택(1장)을 흉내 낼 때 사용한다.
   final Future<XFile?> Function(ImageSource source)? pickImageOverride;
+
+  /// 위젯 테스트에서 '사진 불러오기'(1~5장) 선택을 흉내 낼 때 사용한다.
+  final Future<List<XFile>> Function()? pickImagesOverride;
+
+  /// 저장이 끝난 뒤 홈·내역·통계 화면을 새로고침하도록 부모에게 알린다.
+  final VoidCallback? onChanged;
 
   @override
   State<ReceiptEntryPage> createState() => _ReceiptEntryPageState();
+}
+
+/// 일괄 판독 진행 문구에 쓰는 판독 종류.
+enum _BatchScanKind {
+  fast('빠른 판독'),
+  ai('AI 정밀 판독');
+
+  const _BatchScanKind(this.label);
+  final String label;
 }
 
 class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
@@ -575,6 +590,31 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
   bool aiBusy = false;
   bool aiFilled = false;
 
+  /// 2~5장 일괄 등록 카드 목록. 비어 있으면 기존 1장 입력 폼을 쓴다.
+  final List<BatchReceiptItem> _batch = [];
+  bool _batchBusy = false;
+  bool _batchSaving = false;
+  int _batchProgress = 0;
+  int _batchTotal = 0;
+  _BatchScanKind? _batchKind;
+
+  bool get _isBatchMode => _batch.isNotEmpty;
+  bool get _isCompany => widget.mode == AppMode.company;
+  bool get _anyBusy => busy || aiBusy || _batchBusy || _batchSaving;
+  int get _aiCredits => AiCreditStore.current.credits;
+
+  @override
+  void initState() {
+    super.initState();
+    // 잔여 정밀 판독 횟수를 읽어 버튼 아래 문구에 반영한다.
+    unawaited(_refreshCredits());
+  }
+
+  Future<void> _refreshCredits() async {
+    await AiCreditStore.current.ensureLoaded();
+    if (mounted) setState(() {});
+  }
+
   @override
   void dispose() {
     usedOn.dispose();
@@ -584,17 +624,81 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
     directCategory.dispose();
     place.dispose();
     memo.dispose();
+    for (final item in _batch) {
+      item.dispose();
+    }
+    _batch.clear();
     super.dispose();
   }
 
   /// 금액 입력칸의 현재 숫자 값. 쉼표나 공백이 섞여 있어도 숫자만 읽는다.
   int get amountValue => int.tryParse(amount.text.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
 
+  // ---------------------------------------------------------------- 사진 선택
+
   Future<void> choose(ImageSource source) async {
-    final loaded = await _loadImage(source);
-    if (!loaded) return;
-    // 사진을 선택/촬영하면 기존처럼 온디바이스 무료 빠른 판독을 즉시 자동 실행한다.
-    await _runFastScan();
+    if (_anyBusy) return;
+    if (source == ImageSource.camera) {
+      final loaded = await _loadImage(source);
+      if (!loaded || !mounted) return;
+      await _runFastScan();
+      return;
+    }
+    await _applyPickedFiles(await _pickImages());
+  }
+
+  /// 갤러리에서 1~5장을 고른다. 5장을 넘겨 고르면 앞 5장만 쓴다.
+  Future<List<XFile>> _pickImages() async {
+    try {
+      final override = widget.pickImagesOverride;
+      if (override != null) return await override();
+      final singleOverride = widget.pickImageOverride;
+      if (singleOverride != null) {
+        // 1장 선택만 흥내 내는 테스트/환경에서는 1장짜리 목록으로 처리한다.
+        final picked = await singleOverride(ImageSource.gallery);
+        return picked == null ? const <XFile>[] : <XFile>[picked];
+      }
+      return await picker.pickMultiImage(
+        imageQuality: 85,
+        maxWidth: 1600,
+        maxHeight: 1600,
+        limit: maxBatchReceipts,
+      );
+    } catch (e) {
+      debugPrint('사진 여러 장 선택 오류: $e');
+      if (mounted) {
+        _showSnack(context, _localizeGeneralError(e, fallback: '사진을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.'));
+      }
+      return const <XFile>[];
+    }
+  }
+
+  /// 고른 사진 장수에 따라 1장이면 기존 단일 입력 폼, 2장 이상이면 일괄 등록 카드로 전환한다.
+  Future<void> _applyPickedFiles(List<XFile> picked, {bool ai = false}) async {
+    if (picked.isEmpty || !mounted) return;
+    final limited = limitReceiptImages(picked);
+    if (limited.length < picked.length) _showSnack(context, batchLimitNotice);
+    if (limited.length > 1) {
+      _startBatch(limited);
+      if (ai) {
+        await _runBatchAiScan();
+      } else {
+        await _runBatchFastScan();
+      }
+      return;
+    }
+    setState(() {
+      _clearBatchItems();
+      image = File(limited.first.path);
+      scanned = false;
+      aiFilled = false;
+      ocrText = '';
+    });
+    if (ai) {
+      await runAiScan();
+    } else {
+      await _runFastScan();
+    }
   }
 
   /// 사진 소스(카메라/갤러리)로 영수증 사진을 가져와 미리보기 상태에 반영한다.
@@ -659,6 +763,7 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
             ListTile(
               leading: const Icon(Icons.photo),
               title: const Text('사진 불러오기'),
+              subtitle: const Text('한 번에 1~5장까지 선택할 수 있습니다'),
               onTap: () => Navigator.of(sheetContext).pop(ImageSource.gallery),
             ),
             const SizedBox(height: 8),
@@ -671,9 +776,13 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
   /// 사진이 없을 때 판독 버튼에서 호출한다.
   /// 시트로 촬영/불러오기 소스를 고른 뒤 사진을 가져와 선택한 판독을 바로 실행한다.
   Future<void> _chooseSourceAndScan({required bool ai}) async {
-    if (busy || aiBusy) return;
+    if (_anyBusy) return;
     final source = await _pickImageSourceFromSheet();
     if (source == null || !mounted) return;
+    if (source == ImageSource.gallery) {
+      await _applyPickedFiles(await _pickImages(), ai: ai);
+      return;
+    }
     final loaded = await _loadImage(source);
     if (!loaded || !mounted) return;
     if (ai) {
@@ -703,10 +812,44 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
     );
   }
 
+  /// 일괄 등록 카드의 썸네일을 탭하면 같은 전체 화면 뷰어를 연다.
+  void _openBatchImage(BatchReceiptItem item) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        fullscreenDialog: true,
+        builder: (_) => FullScreenImageViewer(
+          image: Image.file(
+            item.file,
+            fit: BoxFit.contain,
+            errorBuilder: (context, error, stackTrace) => const Center(
+              child: Text('사진을 표시하지 못했습니다.', style: TextStyle(color: Colors.white)),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ------------------------------------------------------------------ 판독
+
+  /// ML Kit 한국어 OCR로 영수증 글자를 읽고, 좌표로 같은 가로줄을 복원한다.
+  Future<String> _recognizeWith(TextRecognizer recognizer, File file) async {
+    final result = await recognizer.processImage(InputImage.fromFilePath(file.path));
+    final boxes = <OcrLineBox>[];
+    for (final block in result.blocks) {
+      for (final line in block.lines) {
+        final box = line.boundingBox;
+        boxes.add(OcrLineBox(line.text, box.left, box.top, box.right, box.bottom));
+      }
+    }
+    final reconstructed = reconstructReceiptText(boxes);
+    return reconstructed.trim().isNotEmpty ? reconstructed : result.text;
+  }
+
   /// 온디바이스 ML Kit 무료 빠른 판독을 실행해 규칙 기반으로 칸을 채운다.
   Future<void> _runFastScan() async {
     final file = image;
-    if (file == null || busy || aiBusy) return;
+    if (file == null || _anyBusy) return;
     setState(() {
       busy = true;
       scanned = false;
@@ -715,18 +858,8 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
     TextRecognizer? recognizer;
     try {
       recognizer = TextRecognizer(script: TextRecognitionScript.korean);
-      final result = await recognizer.processImage(InputImage.fromFilePath(file.path));
+      final recognizedText = await _recognizeWith(recognizer, file);
       if (!mounted) return;
-      // ML Kit이 2단 레이아웃 영수증을 블록 단위로 나누어 읽어도 좌표로 같은 가로줄을 복원한다.
-      final boxes = <OcrLineBox>[];
-      for (final block in result.blocks) {
-        for (final line in block.lines) {
-          final box = line.boundingBox;
-          boxes.add(OcrLineBox(line.text, box.left, box.top, box.right, box.bottom));
-        }
-      }
-      final reconstructed = reconstructReceiptText(boxes);
-      final recognizedText = reconstructed.trim().isNotEmpty ? reconstructed : result.text;
       directCategory.clear();
       _parse(recognizedText);
       setState(() {
@@ -754,7 +887,57 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
     }
   }
 
-  /// 보상형 광고를 시청하면 압축한 영수증 사진을 Gemini 정밀 판독 Edge Function으로 보내
+  /// Gemini 정밀 판독 Edge Function 호출.
+  static Future<dynamic> _invokeAnalyzeReceipt(Map<String, dynamic> body) async {
+    final response = await db.functions.invoke('analyze-receipt', body: body);
+    return response.data;
+  }
+
+  /// 잔여 정밀 판독 횟수가 모자랄 때 보상형 광고 시청을 안내하고, 끝까지 보면 +5회 충전한다.
+  /// 충전까지 끝나면 true를 돌려준다(광고를 닫거나 불러오지 못하면 false).
+  Future<bool> _requestRewardedCredits({required int needed, required int available}) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('AI 정밀 판독 횟수 충전'),
+        content: Text(
+          'AI 정밀 판독은 사진 1장에 1회가 필요합니다.\n\n'
+          '지금 남은 횟수: $available회\n'
+          '이번에 필요한 횟수: $needed회\n\n'
+          '광고를 끝까지 보면 $aiCreditsPerRewardedAd회가 충전됩니다. 광고를 보고 충전할까요?',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(dialogContext).pop(false), child: const Text('취소')),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('광고 보고 충전하기'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return false;
+    final adResult = await AdService.instance.showRewardedAd();
+    if (!mounted) return false;
+    if (adResult == RewardedAdResult.rewarded) {
+      final next = await AiCreditStore.current.chargeFromRewardedAd();
+      if (!mounted) return true;
+      setState(() {});
+      _showSnack(context, 'AI 정밀 판독 $aiCreditsPerRewardedAd회가 충전되었습니다. (남은 횟수 $next회)');
+      return true;
+    }
+    if (adResult == RewardedAdResult.dismissed) {
+      _showSnack(context, '광고를 끝까지 시청해야 $aiCreditsPerRewardedAd회가 충전됩니다.');
+      return false;
+    }
+    _showSnack(
+      context,
+      '광고를 불러오지 못해 지금 충전할 수 없습니다. 잠시 후 다시 시도하거나 무료 빠른 판독을 이용해 주세요.',
+    );
+    return false;
+  }
+
+  /// AI 정밀 판독 1회를 사용한다. 잔여 횟수가 0이면 광고 시청으로 5회를 충전한 뒤 진행한다.
+  /// 압축한 영수증 사진을 Gemini 정밀 판독 Edge Function으로 보내
   /// 사용 월/일·금액·상호명·지출 종류·직접 분류·사용 용도를 자동으로 채운다.
   Future<void> runAiScan() async {
     final file = image;
@@ -762,33 +945,28 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
       _showSnack(context, '먼저 영수증 사진을 촬영하거나 불러와 주세요.');
       return;
     }
-    if (busy || aiBusy) return;
+    if (_anyBusy) return;
     setState(() => aiBusy = true);
     try {
-      final adResult = await AdService.instance.showRewardedAd();
+      final store = AiCreditStore.current;
+      final credits = await store.ensureLoaded();
+      if (credits < 1) {
+        final charged = await _requestRewardedCredits(needed: 1, available: credits);
+        if (!charged || !mounted) return;
+      }
+      final result = await ReceiptAiService.analyzeFile(file, invoke: _invokeAnalyzeReceipt);
       if (!mounted) return;
-      if (adResult == RewardedAdResult.dismissed) {
-        _showSnack(context, '광고를 끝까지 시청해야 AI 정밀 판독을 사용할 수 있습니다.');
-        return;
-      }
-      if (adResult != RewardedAdResult.rewarded) {
-        _showSnack(context, '광고를 불러오지 못해 AI 정밀 판독을 지금 사용할 수 없습니다. 잠시 후 다시 시도하거나 무료 빠른 판독을 이용해 주세요.');
-        return;
-      }
-      // 광고 시청 완료(onUserEarnedReward) 후 최대 1600px JPEG로 압축해 Edge Function으로 보낸다.
-      final result = await ReceiptAiService.analyzeFile(
-        file,
-        invoke: (body) async {
-          final response = await db.functions.invoke('analyze-receipt', body: body);
-          return response.data;
-        },
-      );
+      // 판독에 성공한 사진 1장만 횟수를 차감한다.
+      final remaining = await store.spend(1);
       if (!mounted) return;
       setState(() {
         _applyAiResult(result);
         aiFilled = true;
       });
-      _showSnack(context, 'AI 정밀 판독 결과를 채웠습니다. 저장 전에 내용을 확인해 주세요.');
+      _showSnack(
+        context,
+        'AI 정밀 판독 결과를 채웠습니다. (남은 정밀 판독 $remaining회) 저장 전에 내용을 확인해 주세요.',
+      );
     } on ReceiptAiException catch (e) {
       if (mounted) _showSnack(context, e.message);
     } catch (e) {
@@ -827,7 +1005,261 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
     merchant.text = parseMerchant(text) ?? '';
   }
 
+  // -------------------------------------------------------------- 일괄 등록
+
+  void _startBatch(List<XFile> files) {
+    final today = DateFormat('yyyy-MM-dd').format(DateTime.now());
+    setState(() {
+      _clearBatchItems();
+      _resetSingleForm();
+      for (final (index, file) in files.indexed) {
+        _batch.add(BatchReceiptItem(number: index + 1, file: File(file.path), defaultDate: today));
+      }
+      _batchProgress = 0;
+      _batchTotal = _batch.length;
+      _batchKind = null;
+    });
+  }
+
+  /// 일괄 카드 목록을 비운다. 화면에서 빠진 뒤에 입력칸을 정리한다.
+  void _clearBatchItems() {
+    final removed = List<BatchReceiptItem>.from(_batch);
+    _batch.clear();
+    _batchProgress = 0;
+    _batchTotal = 0;
+    _batchKind = null;
+    if (removed.isEmpty) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      for (final item in removed) {
+        item.dispose();
+      }
+    });
+  }
+
+  void _resetSingleForm() {
+    image = null;
+    ocrText = '';
+    scanned = false;
+    aiFilled = false;
+    usedOn.text = DateFormat('yyyy-MM-dd').format(DateTime.now());
+    amount.clear();
+    merchant.clear();
+    purpose.clear();
+    directCategory.clear();
+    place.clear();
+    memo.clear();
+    category = 'other';
+  }
+
+  void _resetBatch() {
+    if (_anyBusy) return;
+    setState(_clearBatchItems);
+  }
+
+  void _renumberBatch() {
+    for (var i = 0; i < _batch.length; i++) {
+      _batch[i].number = i + 1;
+    }
+  }
+
+  void _removeBatchItem(BatchReceiptItem item) {
+    if (_anyBusy) return;
+    final removing = _batch.contains(item) ? item : null;
+    setState(() {
+      _batch.remove(item);
+      _renumberBatch();
+      _batchTotal = _batch.length;
+    });
+    if (removing == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) => removing.dispose());
+  }
+
+  /// 일괄 등록 중에 사진을 더 넣는다(합계 5장까지).
+  Future<void> _appendMoreImages() async {
+    if (_anyBusy) return;
+    final picked = await _pickImages();
+    if (picked.isEmpty || !mounted) return;
+    final room = maxBatchReceipts - _batch.length;
+    if (room <= 0) {
+      _showSnack(context, '사진은 한 번에 최대 5장까지입니다. 먼저 사진을 하나 지워 주세요.');
+      return;
+    }
+    final limited = picked.take(room).toList(growable: false);
+    final today = DateFormat('yyyy-MM-dd').format(DateTime.now());
+    setState(() {
+      for (final file in limited) {
+        _batch.add(BatchReceiptItem(number: _batch.length + 1, file: File(file.path), defaultDate: today));
+      }
+      _batchTotal = _batch.length;
+    });
+    if (picked.length > room) _showSnack(context, batchLimitNotice);
+    await _runBatchFastScan(onlyPending: true);
+  }
+
+  List<BatchReceiptItem> _batchTargets({required bool onlyPending}) => onlyPending
+      ? _batch.where((item) => item.status == BatchReceiptStatus.pending).toList()
+      : List<BatchReceiptItem>.of(_batch);
+
+  /// 일괄 빠른 판독: 광고 없음 · 횟수 차감 없음. 사진을 순서대로 온디바이스 판독한다.
+  Future<void> _runBatchFastScan({bool onlyPending = false}) async {
+    if (_anyBusy) return;
+    final targets = _batchTargets(onlyPending: onlyPending);
+    if (targets.isEmpty) return;
+    setState(() {
+      _batchBusy = true;
+      _batchKind = _BatchScanKind.fast;
+      _batchProgress = 0;
+      _batchTotal = targets.length;
+      for (final item in targets) {
+        item.message = null;
+      }
+    });
+    TextRecognizer? recognizer;
+    try {
+      recognizer = TextRecognizer(script: TextRecognitionScript.korean);
+      for (var i = 0; i < targets.length; i++) {
+        final item = targets[i];
+        if (!mounted) return;
+        setState(() {
+          item.status = BatchReceiptStatus.scanning;
+          _batchProgress = i + 1;
+        });
+        try {
+          final text = await _recognizeWith(recognizer, item.file);
+          if (!mounted) return;
+          setState(() {
+            if (text.trim().isEmpty) {
+              item.status = BatchReceiptStatus.failure;
+              item.message = '글자를 찾지 못했습니다. 내용을 직접 입력해 주세요.';
+            } else {
+              item.applyOcr(text);
+              item.status = BatchReceiptStatus.success;
+              item.message = null;
+            }
+          });
+        } catch (e) {
+          debugPrint('일괄 빠른 판독 오류: $e');
+          if (!mounted) return;
+          setState(() {
+            item.status = BatchReceiptStatus.failure;
+            item.message = '글자를 읽지 못했습니다. 내용을 직접 입력해 주세요.';
+          });
+        }
+      }
+      if (!mounted) return;
+      final failed = targets.where((item) => item.status == BatchReceiptStatus.failure).length;
+      if (failed > 0) {
+        _showSnack(
+          context,
+          '${targets.length - failed}장 판독 완료 · $failed장 실패. 실패한 사진은 직접 입력해 저장할 수 있습니다.',
+        );
+      }
+    } finally {
+      try {
+        await recognizer?.close();
+      } catch (e) {
+        debugPrint('영수증 글자 인식 정리 오류: $e');
+      }
+      if (mounted) {
+        setState(() {
+          _batchBusy = false;
+          _batchKind = null;
+        });
+      }
+    }
+  }
+
+  /// 일괄 AI 정밀 판독: 필요한 장수보다 잔여 횟수가 모자라면 광고로 5회 충전을 안내하고,
+  /// 판독에 성공한 사진 장수만큼만 횟수를 차감한다.
+  Future<void> _runBatchAiScan() async {
+    if (_anyBusy) return;
+    final targets = _batchTargets(onlyPending: false);
+    if (targets.isEmpty) return;
+    final store = AiCreditStore.current;
+    final credits = await store.ensureLoaded();
+    if (!mounted) return;
+    if (credits < targets.length) {
+      final charged = await _requestRewardedCredits(needed: targets.length, available: credits);
+      if (!charged || !mounted) return;
+    }
+    setState(() {
+      _batchBusy = true;
+      _batchKind = _BatchScanKind.ai;
+      _batchProgress = 0;
+      _batchTotal = targets.length;
+      for (final item in targets) {
+        item.message = null;
+      }
+    });
+    var succeeded = 0;
+    var failed = 0;
+    try {
+      for (var i = 0; i < targets.length; i++) {
+        final item = targets[i];
+        if (!mounted) return;
+        setState(() {
+          item.status = BatchReceiptStatus.scanning;
+          _batchProgress = i + 1;
+        });
+        try {
+          final result = await ReceiptAiService.analyzeFile(item.file, invoke: _invokeAnalyzeReceipt);
+          if (!mounted) return;
+          // 성공한 사진만 1회씩 차감한다.
+          await store.spend(1);
+          if (!mounted) return;
+          setState(() {
+            item.applyAi(result);
+            item.status = BatchReceiptStatus.success;
+            item.message = null;
+          });
+          succeeded++;
+        } on ReceiptAiException catch (e) {
+          failed++;
+          if (!mounted) return;
+          setState(() {
+            item.status = BatchReceiptStatus.failure;
+            item.message = e.message;
+          });
+        } catch (e) {
+          debugPrint('일괄 AI 정밀 판독 오류: $e');
+          failed++;
+          if (!mounted) return;
+          setState(() {
+            item.status = BatchReceiptStatus.failure;
+            item.message = _localizeGeneralError(e, fallback: 'AI 정밀 판독에 실패했습니다. 잠시 후 다시 시도해 주세요.');
+          });
+        }
+      }
+      if (!mounted) return;
+      _showSnack(
+        context,
+        failed == 0
+            ? 'AI 정밀 판독 완료 · 남은 정밀 판독 ${store.credits}회'
+            : 'AI 정밀 판독 $succeeded장 성공 · $failed장 실패(실패한 사진은 횟수를 차감하지 않았습니다). 남은 정밀 판독 ${store.credits}회',
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _batchBusy = false;
+          _batchKind = null;
+        });
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------ 저장
+
+  /// 저장 직전에 기기 자동 연결(익명 로그인) 상태를 확인하고 사용자 id를 돌려준다.
+  Future<String?> _ensureUser() async {
+    final userId = await ReceiptSaveService.ensureUserId();
+    if (userId == null && mounted) {
+      _showSnack(context, '기기 자동 연결이 되어 있지 않아 저장할 수 없습니다. 잠시 후 다시 시도해 주세요.');
+    }
+    return userId;
+  }
+
   Future<void> save() async {
+    if (busy) return;
     if (!_isValidDate(usedOn.text.trim())) {
       _showSnack(context, '사용 날짜를 정확히 입력해 주세요. (예: 2026-12-18)');
       return;
@@ -845,84 +1277,36 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
       _showSnack(context, '회사 지출의 사용 장소를 입력해 주세요.');
       return;
     }
-    final directCategoryText = category == 'other' ? directCategory.text.trim() : '';
-    final storedPurpose = buildStoredPurpose(purpose.text.trim(), directCategory: directCategoryText);
     setState(() => busy = true);
     try {
-      var user = db.auth.currentUser;
-      if (user == null) {
-        // 앱 시작 시 익명 로그인이 끝나지 않았거나 세션이 만료된 경우 저장 직전에 한 번 더 시도한다.
-        try {
-          await db.auth.signInAnonymously();
-        } catch (e) {
-          debugPrint('저장 전 기기 자동 연결 재시도 오류: $e');
-        }
-        user = db.auth.currentUser;
-      }
-      if (user == null) {
-        if (mounted) {
-          _showSnack(context, '기기 자동 연결이 되어 있지 않아 저장할 수 없습니다. 잠시 후 다시 시도해 주세요.');
-        }
-        return;
-      }
-      final id = const Uuid().v4();
-      String? imagePath;
-      if (image != null) {
-        final bytes = await image!.readAsBytes();
-        if (bytes.isEmpty) {
-          if (mounted) {
-            _showSnack(context, '영수증 사진 파일이 비어 있어 업로드하지 않았습니다. 사진을 다시 찍거나 다시 불러와 주세요.');
-          }
-          return;
-        }
-        imagePath = '${user.id}/$id.jpg';
-        await db.storage.from('receipts').uploadBinary(
-          imagePath,
-          bytes,
-          fileOptions: const FileOptions(upsert: true, contentType: 'image/jpeg'),
-        );
-      }
-      final receipt = await db
-          .from('receipts')
-          .insert({
-            'id': id,
-            'user_id': user.id,
-            'image_path': imagePath,
-            'receipt_type': 'paper_or_card',
-            'ocr_text': ocrText,
-            'ocr_status': aiFilled ? 'ai_gemini' : (scanned ? 'local_ocr' : 'manual'),
-          })
-          .select('id')
-          .single();
-      await db.from('expenses').insert({
-        'user_id': user.id,
-        'receipt_id': receipt['id'],
-        'expense_type': expenseType,
-        'used_on': usedOn.text.trim(),
-        'amount': amountToSave,
-        'merchant_name': merchant.text.trim(),
-        'purpose': storedPurpose,
-        'place': expenseType == 'company' ? place.text.trim() : null,
-        'memo': expenseType == 'company' ? memo.text.trim() : null,
-        'category': category,
-        'category_source': aiFilled ? 'ai_gemini' : (scanned ? 'ocr_rule_suggestion' : 'manual'),
-        'is_confirmed': true,
-      });
+      final userId = await _ensureUser();
+      if (userId == null) return;
+      await ReceiptSaveService.save(
+        ReceiptSavePayload(
+          userId: userId,
+          expenseType: expenseType,
+          usedOn: usedOn.text.trim(),
+          amount: amountToSave,
+          merchantName: merchant.text.trim(),
+          category: category,
+          purpose: buildStoredPurpose(
+            purpose.text.trim(),
+            directCategory: category == 'other' ? directCategory.text.trim() : '',
+          ),
+          ocrText: ocrText,
+          ocrStatus: aiFilled ? 'ai_gemini' : (scanned ? 'local_ocr' : 'manual'),
+          categorySource: aiFilled ? 'ai_gemini' : (scanned ? 'ocr_rule_suggestion' : 'manual'),
+          place: place.text.trim(),
+          memo: memo.text.trim(),
+          image: image,
+        ),
+      );
       if (!mounted) return;
       _showSnack(context, '영수증과 지출 정보가 저장되었습니다.');
-      setState(() {
-        image = null;
-        ocrText = '';
-        scanned = false;
-        aiFilled = false;
-        usedOn.text = DateFormat('yyyy-MM-dd').format(DateTime.now());
-        amount.clear();
-        merchant.clear();
-        purpose.clear();
-        directCategory.clear();
-        place.clear();
-        memo.clear();
-      });
+      setState(_resetSingleForm);
+      widget.onChanged?.call();
+    } on ReceiptSaveException catch (e) {
+      if (mounted) _showSnack(context, e.message);
     } catch (e) {
       debugPrint('저장 오류: $e');
       if (mounted) _showSnack(context, _localizeGeneralError(e, fallback: '저장에 실패했습니다. 잠시 후 다시 시도해 주세요.'));
@@ -931,8 +1315,89 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
     }
   }
 
+  /// N장 전체 저장: 카드마다 Storage 업로드 + receipts insert + expenses insert를 순서대로 처리한다.
+  Future<void> _saveBatch() async {
+    if (_anyBusy) return;
+    final problems = <String>[];
+    for (final item in _batch) {
+      final problem = item.validate(isCompany: _isCompany);
+      if (problem != null) problems.add('${item.number}번 사진: $problem');
+    }
+    if (problems.isNotEmpty) {
+      _showSnack(context, problems.join('\n'));
+      return;
+    }
+    setState(() => _batchSaving = true);
+    try {
+      final userId = await _ensureUser();
+      if (userId == null) return;
+      final savedItems = <BatchReceiptItem>[];
+      final failedNumbers = <String>[];
+      for (final item in List<BatchReceiptItem>.of(_batch)) {
+        try {
+          await ReceiptSaveService.save(
+            ReceiptSavePayload(
+              userId: userId,
+              expenseType: expenseType,
+              usedOn: item.usedOn.text.trim(),
+              amount: item.amountValue,
+              merchantName: item.merchant.text.trim(),
+              category: item.category,
+              purpose: item.storedPurpose,
+              ocrText: item.ocrText,
+              ocrStatus: item.status == BatchReceiptStatus.success ? item.ocrStatus : 'manual',
+              categorySource: item.status == BatchReceiptStatus.success ? item.categorySource : 'manual',
+              place: item.place.text.trim(),
+              memo: item.memo.text.trim(),
+              image: item.file,
+            ),
+          );
+          savedItems.add(item);
+        } catch (e) {
+          debugPrint('일괄 저장 오류: $e');
+          failedNumbers.add('${item.number}번');
+        }
+      }
+      if (!mounted) return;
+      if (failedNumbers.isEmpty) {
+        _showSnack(context, '${savedItems.length}건의 지출 내역을 저장했습니다.');
+        setState(_clearBatchItems);
+        widget.onChanged?.call();
+        return;
+      }
+      final removed = List<BatchReceiptItem>.from(savedItems);
+      setState(() {
+        for (final item in removed) {
+          _batch.remove(item);
+        }
+        _renumberBatch();
+        _batchTotal = _batch.length;
+      });
+      if (removed.isNotEmpty) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          for (final item in removed) {
+            item.dispose();
+          }
+        });
+      }
+      _showSnack(
+        context,
+        '${savedItems.length}건을 저장했습니다. ${failedNumbers.join(', ')} 사진은 저장하지 못했습니다. 내용을 확인하고 다시 저장해 주세요.',
+      );
+    } catch (e) {
+      debugPrint('일괄 저장 오류: $e');
+      if (mounted) _showSnack(context, _localizeGeneralError(e, fallback: '저장에 실패했습니다. 잠시 후 다시 시도해 주세요.'));
+    } finally {
+      if (mounted) setState(() => _batchSaving = false);
+    }
+  }
+
+  // ------------------------------------------------------------------ 화면
+
   @override
-  Widget build(BuildContext context) => ListView(
+  Widget build(BuildContext context) => _isBatchMode ? _buildBatchView(context) : _buildSingleView(context);
+
+  Widget _buildSingleView(BuildContext context) => ListView(
     padding: const EdgeInsets.all(20),
     children: [
       Text('${widget.mode.label} 지출 등록', style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
@@ -955,6 +1420,11 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
             ),
           ),
         ],
+      ),
+      const SizedBox(height: 6),
+      const Text(
+        '사진 불러오기는 한 번에 1~5장까지 고를 수 있습니다. 2장 이상이면 일괄 등록으로 바뀝니다.',
+        style: TextStyle(fontSize: 12, color: Colors.grey),
       ),
       if (image != null)
         Padding(
@@ -990,10 +1460,11 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
       else
         const SizedBox(height: 12),
       // 사진 미리보기 바로 아래(사진이 없으면 촬영/불러오기 버튼 바로 아래)에
-      // 무료 빠른 판독 / 광고 시청 AI 정밀 판독 버튼을 항상 나란히 둔다.
+      // 무료 빠른 판독 / AI 정밀 판독 버튼을 항상 나란히 둔다.
       ReceiptScanButtons(
         busy: busy,
         aiBusy: aiBusy,
+        aiCredits: _aiCredits,
         onFastScan: (busy || aiBusy)
             ? null
             : (image == null ? () => _chooseSourceAndScan(ai: false) : _runFastScan),
@@ -1004,9 +1475,9 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
       const SizedBox(height: 8),
       if (busy || aiBusy) const LinearProgressIndicator(),
       if (aiFilled)
-        const Text('✨ AI 정밀 판독 완료 · 저장 전 내용을 확인하고 수정하세요.', style: TextStyle(color: Colors.green))
+        const Text('AI 정밀 판독 완료 · 저장 전 내용을 확인하고 수정하세요.', style: TextStyle(color: Colors.green))
       else if (scanned)
-        const Text('⚡ 빠른 판독 완료 · 저장 전 내용을 확인하고 수정하세요.', style: TextStyle(color: Colors.green)),
+        const Text('빠른 판독 완료 · 저장 전 내용을 확인하고 수정하세요.', style: TextStyle(color: Colors.green)),
       _field('사용 월 / 일 (AI 판독 · 수정 가능)', usedOn, hint: '예: 2026-12-18'),
       _field('금액 (AI 판독 · 수정 가능)', amount, numeric: true),
       _field('영수증 상호명 (AI 판독)', merchant),
@@ -1036,6 +1507,191 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
     ],
   );
 
+  Widget _buildBatchView(BuildContext context) => ListView(
+    padding: const EdgeInsets.all(20),
+    children: [
+      Text('${widget.mode.label} 지출 일괄 등록', style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
+      const SizedBox(height: 4),
+      Row(
+        children: [
+          Expanded(
+            child: Text(
+              '총 ${_batch.length}장 선택됨',
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+            ),
+          ),
+          TextButton.icon(
+            onPressed: _anyBusy ? null : _appendMoreImages,
+            icon: const Icon(Icons.add_photo_alternate_outlined, size: 18),
+            label: const Text('사진 추가'),
+          ),
+          TextButton.icon(
+            onPressed: _anyBusy ? null : _resetBatch,
+            icon: const Icon(Icons.close, size: 18),
+            label: const Text('취소'),
+          ),
+        ],
+      ),
+      const SizedBox(height: 8),
+      ReceiptScanButtons(
+        busy: _batchBusy && _batchKind == _BatchScanKind.fast,
+        aiBusy: _batchBusy && _batchKind == _BatchScanKind.ai,
+        aiCredits: _aiCredits,
+        onFastScan: _anyBusy ? null : () => _runBatchFastScan(),
+        onAiScan: _anyBusy ? null : _runBatchAiScan,
+      ),
+      if (_batchBusy) ...[
+        const SizedBox(height: 10),
+        LinearProgressIndicator(value: _batchTotal > 0 ? _batchProgress / _batchTotal : null),
+        const SizedBox(height: 4),
+        Text('${_batchKind?.label ?? '판독'} 중... ($_batchProgress / $_batchTotal)'),
+      ],
+      if (_batchSaving) ...[
+        const SizedBox(height: 10),
+        const LinearProgressIndicator(),
+        const SizedBox(height: 4),
+        const Text('저장 중...'),
+      ],
+      for (final item in _batch) ...[
+        const SizedBox(height: 12),
+        _batchCard(item),
+      ],
+      const SizedBox(height: 16),
+      FilledButton.icon(
+        onPressed: _anyBusy ? null : _saveBatch,
+        icon: const Icon(Icons.cloud_upload),
+        label: Text(_batchSaving ? '저장 중...' : '${_batch.length}건 전체 저장'),
+      ),
+      const SizedBox(height: 8),
+      const Text(
+        '빠른 판독은 무료이고, AI 정밀 판독은 판독에 성공한 사진 장수만큼 횟수가 차감됩니다.',
+        style: TextStyle(fontSize: 12, color: Colors.grey),
+      ),
+    ],
+  );
+
+  Widget _batchCard(BatchReceiptItem item) {
+    final statusColor = switch (item.status) {
+      BatchReceiptStatus.pending => Colors.grey,
+      BatchReceiptStatus.scanning => Colors.blue,
+      BatchReceiptStatus.success => Colors.green,
+      BatchReceiptStatus.failure => Theme.of(context).colorScheme.error,
+    };
+    return Card(
+      key: ValueKey('batch-card-${item.number}'),
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 12, 12, 16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                GestureDetector(
+                  onTap: () => _openBatchImage(item),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: SizedBox(
+                      width: 76,
+                      height: 76,
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          Image.file(
+                            item.file,
+                            fit: BoxFit.cover,
+                            errorBuilder: (context, error, stackTrace) => const ColoredBox(
+                              color: Color(0xffe8e8e8),
+                              child: Icon(Icons.receipt_long, color: Colors.grey),
+                            ),
+                          ),
+                          Align(
+                            alignment: Alignment.bottomRight,
+                            child: Container(
+                              margin: const EdgeInsets.all(4),
+                              padding: const EdgeInsets.all(2),
+                              decoration: const BoxDecoration(color: Colors.black54, shape: BoxShape.circle),
+                              child: const Icon(Icons.zoom_in, size: 14, color: Colors.white),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${item.number}번 사진',
+                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                      ),
+                      const SizedBox(height: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: statusColor.withAlpha(30),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          item.status.label,
+                          style: TextStyle(fontSize: 12, color: statusColor, fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                      if (item.message != null) ...[
+                        const SizedBox(height: 4),
+                        Text(item.message!, style: TextStyle(fontSize: 11, color: statusColor)),
+                      ],
+                    ],
+                  ),
+                ),
+                IconButton(
+                  tooltip: '이 사진 빼기',
+                  onPressed: _anyBusy ? null : () => _removeBatchItem(item),
+                  icon: const Icon(Icons.close),
+                ),
+              ],
+            ),
+            _batchField('사용 월 / 일', item.usedOn, hint: '예: 2026-12-18'),
+            _batchField('금액', item.amount, numeric: true),
+            _batchField('영수증 상호명', item.merchant),
+            Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: DropdownButtonFormField<String>(
+                key: ValueKey('batch-category-${item.number}-${item.category}'),
+                initialValue: item.category,
+                isDense: true,
+                decoration: const InputDecoration(labelText: '지출 종류', border: OutlineInputBorder()),
+                items: _categoryMenuItems,
+                onChanged: _anyBusy ? null : (v) => setState(() => item.category = v ?? 'other'),
+              ),
+            ),
+            if (item.category == 'other')
+              _batchField('기타 지출 종류 (직접 입력)', item.directCategory, hint: '예: 세탁, 약국, 통신비'),
+            _batchField('사용 용도', item.purpose, hint: '예: 점심 식사, 현장 소모품 구입'),
+            if (_isCompany) ...[
+              _batchField('사용 장소', item.place, hint: '예: OO공장 전기실 / OO거래처'),
+              _batchField('비고', item.memo, hint: '선택 입력'),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _batchField(String label, TextEditingController controller, {bool numeric = false, String? hint}) => Padding(
+    padding: const EdgeInsets.only(top: 10),
+    child: TextFormField(
+      controller: controller,
+      enabled: !(_batchBusy || _batchSaving),
+      keyboardType: numeric ? TextInputType.number : TextInputType.text,
+      decoration: InputDecoration(labelText: label, hintText: hint, isDense: true, border: const OutlineInputBorder()),
+    ),
+  );
+
   Widget _field(String label, TextEditingController controller, {bool numeric = false, String? hint}) => Padding(
     padding: const EdgeInsets.only(top: 10),
     child: TextFormField(
@@ -1048,7 +1704,7 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
 
 /// 영수증 사진 미리보기 아래(사진이 없으면 촬영/불러오기 버튼 바로 아래)에 나란히 표시되는 두 판독 버튼.
 /// 1) 빠른 판독 — 온디바이스 ML Kit 재판독 (무료 기본 스캐너)
-/// 2) AI 정밀 판독 — 보상형 광고 시청 후 Gemini 정밀 판독
+/// 2) AI 정밀 판독 — 잔여 횟수(광고 시청 1회 = 5회 충전)를 쓰는 Gemini 정밀 판독
 class ReceiptScanButtons extends StatelessWidget {
   const ReceiptScanButtons({
     super.key,
@@ -1056,12 +1712,16 @@ class ReceiptScanButtons extends StatelessWidget {
     required this.onAiScan,
     this.busy = false,
     this.aiBusy = false,
+    this.aiCredits = 0,
   });
 
   final VoidCallback? onFastScan;
   final VoidCallback? onAiScan;
   final bool busy;
   final bool aiBusy;
+
+  /// 현재 남은 AI 정밀 판독 횟수. 버튼 아래 보조 문구에 반영된다.
+  final int aiCredits;
 
   @override
   Widget build(BuildContext context) {
@@ -1111,10 +1771,10 @@ class ReceiptScanButtons extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 4),
-              const Text(
-                '광고 보고 99% 정확 판독',
+              Text(
+                aiCredits > 0 ? '남은 정밀 판독 $aiCredits회' : '광고 보고 $aiCreditsPerRewardedAd회 충전',
                 textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 11, color: Colors.grey),
+                style: const TextStyle(fontSize: 11, color: Colors.grey),
               ),
             ],
           ),

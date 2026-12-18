@@ -1,0 +1,161 @@
+/// 영수증 1건(사진 + 지출 내역)을 Supabase Storage·DB에 저장하는 공통 처리.
+///
+/// 등록 화면의 단일 저장과 2~5장 일괄 저장이 같은 순서
+/// (사진 업로드 → receipts insert → expenses insert)를 쓰도록 한곳에 모았다.
+/// 위젯 테스트에서는 [ReceiptSaveService.saveOverride]로 실제 서버 없이 호출만 확인한다.
+library;
+
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:uuid/uuid.dart';
+
+/// 저장할 영수증 1건의 값.
+class ReceiptSavePayload {
+  const ReceiptSavePayload({
+    required this.userId,
+    required this.expenseType,
+    required this.usedOn,
+    required this.amount,
+    required this.merchantName,
+    required this.category,
+    required this.purpose,
+    this.ocrText = '',
+    this.ocrStatus = 'manual',
+    this.categorySource = 'manual',
+    this.place,
+    this.memo,
+    this.image,
+  });
+
+  final String userId;
+
+  /// 'personal' 또는 'company'.
+  final String expenseType;
+
+  /// YYYY-MM-DD.
+  final String usedOn;
+
+  /// 결제 금액(원).
+  final int amount;
+
+  final String merchantName;
+
+  /// DB 분류 키(meal/snack/fuel/parking/other).
+  final String category;
+
+  /// '[직접분류] 분류명 | 용도' 형식일 수 있는 저장용 purpose.
+  final String purpose;
+
+  final String ocrText;
+
+  /// receipts.ocr_status ('local_ocr' / 'ai_gemini' / 'manual').
+  final String ocrStatus;
+
+  /// expenses.category_source ('ocr_rule_suggestion' / 'ai_gemini' / 'manual').
+  final String categorySource;
+
+  final String? place;
+  final String? memo;
+
+  /// 영수증 사진 파일(선택). 없으면 사진 없이 저장한다.
+  final File? image;
+}
+
+/// 영수증 저장 실패 시 사용자에게 보여 줄 한국어 메시지를 담은 예외.
+class ReceiptSaveException implements Exception {
+  const ReceiptSaveException(this.message);
+  final String message;
+
+  @override
+  String toString() => 'ReceiptSaveException: $message';
+}
+
+/// 영수증 1건을 Storage와 DB에 저장한다.
+class ReceiptSaveService {
+  ReceiptSaveService._();
+
+  /// 위젯 테스트에서 실제 서버 없이 저장 호출을 확인할 때 사용한다.
+  @visibleForTesting
+  static Future<void> Function(ReceiptSavePayload payload)? saveOverride;
+
+  /// 위젯 테스트에서 기기 자동 연결(Supabase Auth) 없이 사용자 id를 고정할 때 사용한다.
+  @visibleForTesting
+  static String? userIdOverride;
+
+  /// 저장 직전에 기기 자동 연결(익명 로그인) 상태를 확인하고 사용자 id를 돌려준다.
+  /// 연결할 수 없으면 null.
+  static Future<String?> ensureUserId() async {
+    final override = userIdOverride;
+    if (override != null) return override;
+    final auth = Supabase.instance.client.auth;
+    var user = auth.currentUser;
+    if (user == null) {
+      // 앱 시작 시 익명 로그인이 끝나지 않았거나 세션이 만료된 경우 저장 직전에 한 번 더 시도한다.
+      try {
+        await auth.signInAnonymously();
+      } catch (error) {
+        debugPrint('저장 전 기기 자동 연결 재시도 오류: $error');
+      }
+      user = auth.currentUser;
+    }
+    return user?.id;
+  }
+
+  /// 영수증 1건을 저장하고 새 receipts 행의 id를 돌려준다.
+  static Future<String> save(ReceiptSavePayload payload) async {
+    final override = saveOverride;
+    if (override != null) {
+      await override(payload);
+      return 'test-receipt-id';
+    }
+    final db = Supabase.instance.client;
+    final id = const Uuid().v4();
+    String? imagePath;
+    final image = payload.image;
+    if (image != null) {
+      final bytes = await image.readAsBytes();
+      if (bytes.isEmpty) {
+        throw const ReceiptSaveException(
+          '영수증 사진 파일이 비어 있어 업로드하지 않았습니다. 사진을 다시 찍거나 다시 불러와 주세요.',
+        );
+      }
+      imagePath = '${payload.userId}/$id.jpg';
+      await db.storage
+          .from('receipts')
+          .uploadBinary(
+            imagePath,
+            bytes,
+            fileOptions: const FileOptions(upsert: true, contentType: 'image/jpeg'),
+          );
+    }
+    final receipt = await db
+        .from('receipts')
+        .insert({
+          'id': id,
+          'user_id': payload.userId,
+          'image_path': imagePath,
+          'receipt_type': 'paper_or_card',
+          'ocr_text': payload.ocrText,
+          'ocr_status': payload.ocrStatus,
+        })
+        .select('id')
+        .single();
+    await db.from('expenses').insert({
+      'user_id': payload.userId,
+      'receipt_id': receipt['id'],
+      'expense_type': payload.expenseType,
+      'used_on': payload.usedOn,
+      'amount': payload.amount,
+      'merchant_name': payload.merchantName,
+      'purpose': payload.purpose,
+      'place': payload.expenseType == 'company' ? payload.place : null,
+      'memo': payload.expenseType == 'company' ? payload.memo : null,
+      'category': payload.category,
+      'category_source': payload.categorySource,
+      'is_confirmed': true,
+    });
+    return id;
+  }
+}
