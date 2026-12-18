@@ -23,6 +23,14 @@ const supabaseUrl = String.fromEnvironment('SUPABASE_URL');
 const supabaseAnonKey = String.fromEnvironment('SUPABASE_ANON_KEY');
 final money = NumberFormat('#,##0', 'ko_KR');
 
+const List<DropdownMenuItem<String>> _categoryMenuItems = [
+  DropdownMenuItem(value: 'meal', child: Text('식대')),
+  DropdownMenuItem(value: 'snack', child: Text('간식')),
+  DropdownMenuItem(value: 'fuel', child: Text('차량 유지비 - 주유')),
+  DropdownMenuItem(value: 'parking', child: Text('차량 유지비 - 주차')),
+  DropdownMenuItem(value: 'other', child: Text('기타')),
+];
+
 // 화면에 영어 예외 원문이 그대로 노출되지 않도록 한국어 안내로 바꾼다.
 String _localizeAuthError(String msg, {String fallback = defaultAuthErrorMessage}) =>
     localizeAuthError(msg, fallback: fallback);
@@ -383,6 +391,13 @@ class _HomePageState extends State<HomePage> {
 
   void _refreshAll() => setState(() => _refreshTick++);
 
+  Future<void> _openDetail(Map<String, dynamic> expense) async {
+    final changed = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(builder: (_) => ExpenseDetailPage(expense: expense, mode: mode)),
+    );
+    if (changed == true && mounted) _refreshAll();
+  }
+
   void _toggleMode() {
     setState(() {
       mode = mode.opposite;
@@ -410,7 +425,7 @@ class _HomePageState extends State<HomePage> {
       final canSignOut = user != null && !user.isAnonymous;
       final pages = [
         _dashboard(),
-        ExpensesPage(key: ValueKey('list-${mode.name}-$_refreshTick'), mode: mode),
+        ExpensesPage(key: ValueKey('list-${mode.name}-$_refreshTick'), mode: mode, onChanged: _refreshAll),
         ReceiptEntryPage(key: ValueKey('entry-${mode.name}'), mode: mode),
         StatisticsPage(key: ValueKey('stats-${mode.name}-$_refreshTick'), mode: mode),
         const SettingsPage(),
@@ -485,6 +500,7 @@ class _HomePageState extends State<HomePage> {
             ...current.take(5).map(
               (r) => ListTile(
                 contentPadding: EdgeInsets.zero,
+                onTap: () => _openDetail(r),
                 leading: Icon(mode == AppMode.company ? Icons.business : Icons.person),
                 title: Text(purposeDisplayText(r['purpose']?.toString())),
                 subtitle: Text('${r['used_on']} · ${categoryDisplayLabel(r['category']?.toString(), r['purpose']?.toString())}'),
@@ -767,13 +783,7 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
         key: ValueKey('category-$category'),
         initialValue: category,
         decoration: const InputDecoration(labelText: '지출 종류 (AI 판독 · 수정 가능)', border: OutlineInputBorder()),
-        items: const [
-          DropdownMenuItem(value: 'meal', child: Text('식대')),
-          DropdownMenuItem(value: 'snack', child: Text('간식')),
-          DropdownMenuItem(value: 'fuel', child: Text('차량 유지비 - 주유')),
-          DropdownMenuItem(value: 'parking', child: Text('차량 유지비 - 주차')),
-          DropdownMenuItem(value: 'other', child: Text('기타')),
-        ],
+        items: _categoryMenuItems,
         onChanged: (v) => setState(() => category = v ?? 'other'),
       ),
       if (category == 'other') _field('기타 지출 종류 (직접 입력)', directCategory, hint: '예: 세탁, 약국, 통신비'),
@@ -802,8 +812,9 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
 enum _ExpensePeriod { thisMonth, lastMonth, custom }
 
 class ExpensesPage extends StatefulWidget {
-  const ExpensesPage({super.key, required this.mode});
+  const ExpensesPage({super.key, required this.mode, this.onChanged});
   final AppMode mode;
+  final VoidCallback? onChanged;
   @override
   State<ExpensesPage> createState() => _ExpensesPageState();
 }
@@ -858,6 +869,19 @@ class _ExpensesPageState extends State<ExpensesPage> {
 
   void _reload() {
     setState(() => _future = _load());
+  }
+
+  Future<void> _openDetail(Map<String, dynamic> expense) async {
+    final changed = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(builder: (_) => ExpenseDetailPage(expense: expense, mode: widget.mode)),
+    );
+    if (changed != true) return;
+    if (widget.onChanged != null) {
+      // 대시보드·내역·통계를 한 번에 새로고침한다(부모가 이 페이지를 새로 만든다).
+      widget.onChanged!();
+    } else if (mounted) {
+      _reload();
+    }
   }
 
   void _selectPeriod(_ExpensePeriod value) {
@@ -1018,6 +1042,7 @@ class _ExpensesPageState extends State<ExpensesPage> {
                   children: [
                     ...rows.map(
                       (r) => ListTile(
+                        onTap: () => _openDetail(r),
                         leading: Icon(r['expense_type'] == 'company' ? Icons.business : Icons.person),
                         title: Text(purposeDisplayText(r['purpose']?.toString())),
                         subtitle: Text(
@@ -1044,6 +1069,307 @@ class _ExpensesPageState extends State<ExpensesPage> {
       ],
     );
   }
+}
+
+/// 지출 내역 하나의 상세 화면. 영수증 사진 미리보기와 수정·삭제를 제공한다.
+class ExpenseDetailPage extends StatefulWidget {
+  const ExpenseDetailPage({super.key, required this.expense, required this.mode});
+  final Map<String, dynamic> expense;
+  final AppMode mode;
+
+  @override
+  State<ExpenseDetailPage> createState() => _ExpenseDetailPageState();
+}
+
+class _ExpenseDetailPageState extends State<ExpenseDetailPage> {
+  late final TextEditingController usedOn;
+  late final TextEditingController amount;
+  late final TextEditingController merchant;
+  late final TextEditingController purpose;
+  late final TextEditingController directCategory;
+  late final TextEditingController place;
+  late final TextEditingController memo;
+  late String category;
+  bool busy = false;
+  bool imageLoading = true;
+  String? imageUrl;
+  String? imageMessage;
+
+  bool get isCompany => widget.mode == AppMode.company;
+
+  @override
+  void initState() {
+    super.initState();
+    final e = widget.expense;
+    usedOn = TextEditingController(text: e['used_on']?.toString() ?? '');
+    final savedAmount = (e['amount'] as num?)?.toInt() ?? 0;
+    amount = TextEditingController(text: savedAmount > 0 ? money.format(savedAmount) : '');
+    merchant = TextEditingController(text: e['merchant_name']?.toString() ?? '');
+    final parsedPurpose = parseStoredPurpose(e['purpose']?.toString());
+    purpose = TextEditingController(text: parsedPurpose.purpose);
+    directCategory = TextEditingController(text: parsedPurpose.directCategory ?? '');
+    final savedCategory = e['category']?.toString();
+    category = const ['meal', 'snack', 'fuel', 'parking', 'other'].contains(savedCategory) ? savedCategory! : 'other';
+    place = TextEditingController(text: e['place']?.toString() ?? '');
+    memo = TextEditingController(text: e['memo']?.toString() ?? '');
+    _loadReceiptImage();
+  }
+
+  @override
+  void dispose() {
+    usedOn.dispose();
+    amount.dispose();
+    merchant.dispose();
+    purpose.dispose();
+    directCategory.dispose();
+    place.dispose();
+    memo.dispose();
+    super.dispose();
+  }
+
+  /// 금액 입력칸의 현재 숫자 값. 쉼표나 공백이 섞여 있어도 숫자만 읽는다.
+  int get amountValue => int.tryParse(amount.text.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
+
+  Future<void> _loadReceiptImage() async {
+    final receiptId = widget.expense['receipt_id']?.toString();
+    if (receiptId == null || receiptId.isEmpty) {
+      imageLoading = false;
+      imageMessage = '연결된 영수증 사진이 없습니다.';
+      return;
+    }
+    try {
+      final receipt = await db.from('receipts').select('image_path').eq('id', receiptId).maybeSingle();
+      final imagePath = receipt?['image_path']?.toString();
+      if (imagePath == null || imagePath.isEmpty) {
+        if (!mounted) return;
+        setState(() {
+          imageLoading = false;
+          imageMessage = '연결된 영수증 사진이 없습니다.';
+        });
+        return;
+      }
+      final url = await db.storage.from('receipts').createSignedUrl(imagePath, 60 * 30);
+      if (!mounted) return;
+      setState(() {
+        imageUrl = url;
+        imageLoading = false;
+      });
+    } catch (e) {
+      debugPrint('영수증 사진 불러오기 오류: $e');
+      if (!mounted) return;
+      setState(() {
+        imageLoading = false;
+        imageMessage = '영수증 사진을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.';
+      });
+    }
+  }
+
+  Future<void> _save() async {
+    final usedOnText = usedOn.text.trim();
+    if (!_isValidDate(usedOnText)) {
+      _showSnack(context, '사용 날짜를 정확히 입력해 주세요. (예: 2026-12-18)');
+      return;
+    }
+    final amountToSave = amountValue;
+    if (amountToSave <= 0) {
+      _showSnack(context, '금액을 확인해 주세요.');
+      return;
+    }
+    if (purpose.text.trim().isEmpty) {
+      _showSnack(context, '사용 용도를 입력해 주세요.');
+      return;
+    }
+    if (isCompany && place.text.trim().isEmpty) {
+      _showSnack(context, '회사 지출의 사용 장소를 입력해 주세요.');
+      return;
+    }
+    final directCategoryText = category == 'other' ? directCategory.text.trim() : '';
+    final storedPurpose = buildStoredPurpose(purpose.text.trim(), directCategory: directCategoryText);
+    setState(() => busy = true);
+    try {
+      await db
+          .from('expenses')
+          .update({
+            'used_on': usedOnText,
+            'amount': amountToSave,
+            'merchant_name': merchant.text.trim(),
+            'category': category,
+            'purpose': storedPurpose,
+            'place': isCompany ? place.text.trim() : null,
+            'memo': isCompany ? memo.text.trim() : null,
+            'updated_at': DateTime.now().toUtc().toIso8601String(),
+          })
+          .eq('id', widget.expense['id']);
+      if (!mounted) return;
+      _showSnack(context, '지출 내역을 수정했습니다.');
+      Navigator.of(context).pop(true);
+    } catch (e) {
+      debugPrint('지출 수정 오류: $e');
+      if (mounted) {
+        _showSnack(context, _localizeGeneralError(e, fallback: '지출 내역을 수정하지 못했습니다. 잠시 후 다시 시도해 주세요.'));
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> _delete() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('지출 내역 삭제'),
+        content: const Text('이 지출 내역과 영수증을 삭제할까요?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(dialogContext).pop(false), child: const Text('취소')),
+          FilledButton(onPressed: () => Navigator.of(dialogContext).pop(true), child: const Text('삭제')),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final expenseId = widget.expense['id'];
+    final receiptId = widget.expense['receipt_id']?.toString();
+    setState(() => busy = true);
+    try {
+      var receiptCleanupFailed = false;
+      if (receiptId != null && receiptId.isNotEmpty) {
+        // 1) 연결된 영수증 사진을 Storage에서 삭제한다. 사진 삭제가 실패해도 DB 삭제는 계속 진행한다.
+        try {
+          final receipt = await db.from('receipts').select('image_path').eq('id', receiptId).maybeSingle();
+          final imagePath = receipt?['image_path']?.toString();
+          if (imagePath != null && imagePath.isNotEmpty) {
+            await db.storage.from('receipts').remove([imagePath]);
+          }
+        } catch (e) {
+          debugPrint('영수증 사진 삭제 오류: $e');
+        }
+      }
+      // 2) 지출 내역 → 3) 영수증 기록 순서로 삭제한다.
+      await db.from('expenses').delete().eq('id', expenseId);
+      if (receiptId != null && receiptId.isNotEmpty) {
+        try {
+          await db.from('receipts').delete().eq('id', receiptId);
+        } catch (e) {
+          debugPrint('영수증 기록 삭제 오류: $e');
+          receiptCleanupFailed = true;
+        }
+      }
+      if (!mounted) return;
+      _showSnack(
+        context,
+        receiptCleanupFailed ? '지출 내역을 삭제했습니다. 연결된 영수증 기록은 정리하지 못했습니다.' : '지출 내역과 영수증을 삭제했습니다.',
+      );
+      Navigator.of(context).pop(true);
+    } catch (e) {
+      debugPrint('지출 삭제 오류: $e');
+      if (mounted) {
+        _showSnack(context, _localizeGeneralError(e, fallback: '지출 내역을 삭제하지 못했습니다. 잠시 후 다시 시도해 주세요.'));
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Widget _receiptPreview() {
+    final Widget child;
+    if (imageLoading) {
+      child = const Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          CircularProgressIndicator(),
+          SizedBox(height: 8),
+          Text('영수증 사진을 불러오는 중입니다...'),
+        ],
+      );
+    } else if (imageUrl != null) {
+      child = Image.network(
+        imageUrl!,
+        height: 220,
+        fit: BoxFit.contain,
+        loadingBuilder: (context, widget, progress) => progress == null
+            ? widget
+            : const SizedBox(
+                height: 220,
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    CircularProgressIndicator(),
+                    SizedBox(height: 8),
+                    Text('영수증 사진을 불러오는 중입니다...'),
+                  ],
+                ),
+              ),
+        errorBuilder: (context, error, stackTrace) => const SizedBox(
+          height: 120,
+          child: Center(child: Text('영수증 사진을 불러오지 못했습니다.')),
+        ),
+      );
+    } else {
+      child = SizedBox(
+        height: 120,
+        child: Center(child: Text(imageMessage ?? '연결된 영수증 사진이 없습니다.')),
+      );
+    }
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      child: SizedBox(width: double.infinity, child: Center(child: child)),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('지출 상세')),
+    body: SafeArea(
+      child: ListView(
+        padding: const EdgeInsets.all(20),
+        children: [
+          Text('영수증 사진', style: Theme.of(context).textTheme.titleMedium),
+          const SizedBox(height: 8),
+          _receiptPreview(),
+          const SizedBox(height: 16),
+          _field('사용 월 / 일', usedOn, hint: '예: 2026-12-18'),
+          _field('금액', amount, numeric: true),
+          _field('영수증 상호명', merchant),
+          const SizedBox(height: 10),
+          DropdownButtonFormField<String>(
+            key: ValueKey('detail-category-$category'),
+            initialValue: category,
+            decoration: const InputDecoration(labelText: '지출 종류', border: OutlineInputBorder()),
+            items: _categoryMenuItems,
+            onChanged: busy ? null : (v) => setState(() => category = v ?? 'other'),
+          ),
+          if (category == 'other') _field('기타 지출 종류 (직접 입력)', directCategory, hint: '예: 세탁, 약국, 통신비'),
+          _field('사용 용도', purpose, hint: '예: 점심 식사, 현장 소모품 구입'),
+          if (isCompany) ...[
+            _field('사용 장소', place, hint: '예: OO공장 전기실 / OO거래처'),
+            _field('비고', memo, hint: '선택 입력'),
+          ],
+          const SizedBox(height: 20),
+          FilledButton.icon(
+            onPressed: busy ? null : _save,
+            icon: const Icon(Icons.save_outlined),
+            label: Text(busy ? '처리 중...' : '수정 저장'),
+          ),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            onPressed: busy ? null : _delete,
+            icon: const Icon(Icons.delete_outline),
+            label: const Text('삭제'),
+            style: OutlinedButton.styleFrom(foregroundColor: Theme.of(context).colorScheme.error),
+          ),
+        ],
+      ),
+    ),
+  );
+
+  Widget _field(String label, TextEditingController controller, {bool numeric = false, String? hint}) => Padding(
+    padding: const EdgeInsets.only(top: 10),
+    child: TextFormField(
+      controller: controller,
+      enabled: !busy,
+      keyboardType: numeric ? TextInputType.number : TextInputType.text,
+      decoration: InputDecoration(labelText: label, hintText: hint, border: const OutlineInputBorder()),
+    ),
+  );
 }
 
 class StatisticsPage extends StatefulWidget {
