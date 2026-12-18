@@ -1,5 +1,6 @@
 /// 영수증 OCR 원문에서 날짜·금액·상호명·지출 종류를 규칙 기반으로 추출하는 순수 Dart 파서.
 /// Flutter 플러그인에 의존하지 않으므로 단위 테스트(test/receipt_parser_test.dart)로 검증한다.
+library;
 
 /// OCR 원문에서 사용 날짜(YYYY-MM-DD)를 추출한다. 유효한 날짜가 없으면 null.
 String? parseUsedOn(String text) {

@@ -1,4 +1,7 @@
 import 'dart:io';
+// Flutter 3.47+ 기본 템플릿은 package:material_ui를 쓰지만, 구버전 Flutter(3.24+) 호환을 위해
+// 기존 material.dart를 유지한다.
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
@@ -15,7 +18,7 @@ final money = NumberFormat('#,##0', 'ko_KR');
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   if (supabaseUrl.isNotEmpty && supabaseAnonKey.isNotEmpty) {
-    await Supabase.initialize(url: supabaseUrl, anonKey: supabaseAnonKey);
+    await Supabase.initialize(url: supabaseUrl, publishableKey: supabaseAnonKey);
   }
   runApp(const ReceiptAiApp());
 }
