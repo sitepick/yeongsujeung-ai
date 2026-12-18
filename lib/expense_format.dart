@@ -61,3 +61,14 @@ String purposeDisplayText(String? rawPurpose) {
 
 /// 지출 구분 코드를 한글 이름으로 바꾼다.
 String expenseTypeLabel(String? type) => type == 'company' ? '회사' : '개인';
+
+/// used_on(YYYY-MM-DD) 문자열이 선택한 연도·월에 해당하는지 확인한다.
+/// month가 0이면 그 해 전체를 뜻한다.
+bool matchesYearMonth(String? usedOn, int year, int month) {
+  final parts = (usedOn ?? '').split('-');
+  if (parts.length < 2) return false;
+  final y = int.tryParse(parts[0]);
+  final m = int.tryParse(parts[1]);
+  if (y == null || m == null || y != year) return false;
+  return month == 0 || m == month;
+}

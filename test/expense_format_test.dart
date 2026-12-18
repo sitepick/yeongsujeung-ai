@@ -31,4 +31,14 @@ void main() {
       expect(expenseTypeLabel(null), '개인');
     });
   });
+
+  group('연도·월 필터', () {
+    test('연도 전체와 특정 월을 구분한다', () {
+      expect(matchesYearMonth('2026-01-10', 2026, 0), isTrue);
+      expect(matchesYearMonth('2026-01-10', 2026, 1), isTrue);
+      expect(matchesYearMonth('2026-01-10', 2026, 2), isFalse);
+      expect(matchesYearMonth('2025-12-31', 2026, 0), isFalse);
+      expect(matchesYearMonth(null, 2026, 0), isFalse);
+    });
+  });
 }

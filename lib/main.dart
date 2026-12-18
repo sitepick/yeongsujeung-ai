@@ -45,6 +45,16 @@ bool _isValidDate(String text) {
   return date.year == year && date.month == month && date.day == day;
 }
 
+/// 개인 지출 관리 모드와 회사 지출 관리 모드.
+enum AppMode { personal, company }
+
+extension AppModeInfo on AppMode {
+  String get label => this == AppMode.personal ? '개인' : '회사';
+  String get title => this == AppMode.personal ? '개인 지출 관리' : '회사 지출 관리';
+  String get expenseType => this == AppMode.personal ? 'personal' : 'company';
+  AppMode get opposite => this == AppMode.personal ? AppMode.company : AppMode.personal;
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   if (supabaseUrl.isNotEmpty && supabaseAnonKey.isNotEmpty) {
@@ -94,14 +104,16 @@ class AuthGate extends StatefulWidget {
 class _AuthGateState extends State<AuthGate> {
   bool _connecting = false;
   String? _error;
+  AppMode? _mode;
   StreamSubscription<AuthState>? _authSub;
 
   @override
   void initState() {
     super.initState();
     _authSub = db.auth.onAuthStateChange.listen((state) {
-      // 이메일 계정에서 로그아웃하면 다시 기기 자동 연결(익명) 상태로 들어간다.
+      // 이메일 계정에서 로그아웃하면 모드 선택으로 돌아가고 다시 기기 자동 연결(익명) 상태가 된다.
       if (state.event == AuthChangeEvent.signedOut) {
+        if (mounted) setState(() => _mode = null);
         WidgetsBinding.instance.addPostFrameCallback((_) => _ensureSession());
       }
     });
@@ -156,7 +168,17 @@ class _AuthGateState extends State<AuthGate> {
   Widget build(BuildContext context) => StreamBuilder<AuthState>(
     stream: db.auth.onAuthStateChange,
     builder: (context, snapshot) {
-      if (db.auth.currentUser != null) return const HomePage();
+      if (db.auth.currentUser != null) {
+        final mode = _mode;
+        if (mode == null) {
+          return ModeSelectPage(onSelect: (selected) => setState(() => _mode = selected));
+        }
+        return HomePage(
+          key: ValueKey('home-${mode.name}'),
+          initialMode: mode,
+          onExitMode: () => setState(() => _mode = null),
+        );
+      }
       if (_error != null) {
         return Scaffold(
           body: SafeArea(
@@ -256,8 +278,81 @@ class _LoginPageState extends State<LoginPage> {
   );
 }
 
+class ModeSelectPage extends StatelessWidget {
+  const ModeSelectPage({super.key, required this.onSelect});
+  final ValueChanged<AppMode> onSelect;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('영수증 AI')),
+    body: SafeArea(
+      child: ListView(
+        padding: const EdgeInsets.all(24),
+        children: [
+          const SizedBox(height: 16),
+          const Text('어떤 지출을 관리할까요?', style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          const Text('개인 지출과 회사 지출은 따로 보관됩니다. 화면 위의 모드 버튼으로 언제든지 바꿀 수 있습니다.'),
+          const SizedBox(height: 24),
+          _ModeCard(
+            icon: Icons.person,
+            title: '개인 지출 관리',
+            description: '개인 카드·현금 지출을 기록하고 통계로 확인합니다.',
+            onTap: () => onSelect(AppMode.personal),
+          ),
+          const SizedBox(height: 16),
+          _ModeCard(
+            icon: Icons.business,
+            title: '회사 지출 관리',
+            description: '회사 지출을 사용 장소·비고와 함께 기록하고 통계로 확인합니다.',
+            onTap: () => onSelect(AppMode.company),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+class _ModeCard extends StatelessWidget {
+  const _ModeCard({required this.icon, required this.title, required this.description, required this.onTap});
+  final IconData icon;
+  final String title;
+  final String description;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => Card(
+    clipBehavior: Clip.antiAlias,
+    child: InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Row(
+          children: [
+            Icon(icon, size: 48, color: const Color(0xff176b55)),
+            const SizedBox(width: 16),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title, style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 4),
+                  Text(description),
+                ],
+              ),
+            ),
+            const Icon(Icons.chevron_right),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
 class HomePage extends StatefulWidget {
-  const HomePage({super.key});
+  const HomePage({super.key, required this.initialMode, this.onExitMode});
+  final AppMode initialMode;
+  final VoidCallback? onExitMode;
   @override
   State<HomePage> createState() => _HomePageState();
 }
@@ -265,13 +360,27 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> {
   int tab = 0;
   int _refreshTick = 0;
+  late AppMode mode = widget.initialMode;
 
   Future<List<Map<String, dynamic>>> load() async {
-    final rows = await db.from('expenses').select().order('used_on', ascending: false);
-    return List<Map<String, dynamic>>.from(rows);
+    final rows = await db
+        .from('expenses')
+        .select()
+        .eq('expense_type', mode.expenseType)
+        .order('used_on', ascending: false);
+    return List<Map<String, dynamic>>.from(rows as List);
   }
 
   void _refreshAll() => setState(() => _refreshTick++);
+
+  void _toggleMode() {
+    setState(() {
+      mode = mode.opposite;
+      tab = 0;
+      _refreshTick++;
+    });
+    _showSnack(context, '${mode.label} 모드로 전환했습니다.');
+  }
 
   Future<void> _signOut() async {
     try {
@@ -291,15 +400,27 @@ class _HomePageState extends State<HomePage> {
       final canSignOut = user != null && !user.isAnonymous;
       final pages = [
         _dashboard(),
-        ExpensesPage(key: ValueKey('list-$_refreshTick')),
-        const ReceiptEntryPage(),
-        StatisticsPage(key: ValueKey('stats-$_refreshTick'), onRetry: _refreshAll),
+        ExpensesPage(key: ValueKey('list-${mode.name}-$_refreshTick'), mode: mode),
+        ReceiptEntryPage(key: ValueKey('entry-${mode.name}'), mode: mode),
+        StatisticsPage(key: ValueKey('stats-${mode.name}-$_refreshTick'), mode: mode),
         const SettingsPage(),
       ];
       return Scaffold(
         appBar: AppBar(
           title: const Text('영수증 AI'),
           actions: [
+            ActionChip(
+              tooltip: '다른 모드로 전환',
+              avatar: const Icon(Icons.swap_horiz, size: 18),
+              label: Text('${mode.label} 모드'),
+              onPressed: _toggleMode,
+            ),
+            if (widget.onExitMode != null)
+              IconButton(
+                tooltip: '모드 선택 화면',
+                onPressed: widget.onExitMode,
+                icon: const Icon(Icons.grid_view_outlined),
+              ),
             // 익명 사용자는 로그아웃하면 새 익명 계정이 되어 기존 내역을 잃으므로 로그아웃 버튼을 숨긴다.
             if (canSignOut)
               IconButton(
@@ -329,27 +450,24 @@ class _HomePageState extends State<HomePage> {
   );
 
   Widget _dashboard() => FutureBuilder<List<Map<String, dynamic>>>(
-    key: ValueKey('dashboard-$_refreshTick'),
+    key: ValueKey('dashboard-${mode.name}-$_refreshTick'),
     future: load(),
     builder: (context, s) {
       final rows = s.data ?? [];
       final month = DateFormat('yyyy-MM').format(DateTime.now());
       final current = rows.where((r) => (r['used_on'] as String).startsWith(month)).toList();
       final total = current.fold<int>(0, (a, r) => a + ((r['amount'] as num?)?.toInt() ?? 0));
-      final company = current.where((r) => r['expense_type'] == 'company').fold<int>(0, (a, r) => a + ((r['amount'] as num?)?.toInt() ?? 0));
       return RefreshIndicator(
         onRefresh: () async => _refreshAll(),
         child: ListView(
           padding: const EdgeInsets.all(20),
           children: [
-            Text('이번 달 총지출', style: Theme.of(context).textTheme.titleMedium),
+            Text('이번 달 ${mode.label} 지출', style: Theme.of(context).textTheme.titleMedium),
             Text('₩${money.format(total)}', style: Theme.of(context).textTheme.headlineLarge),
             const SizedBox(height: 16),
             Row(
               children: [
-                Expanded(child: _stat('영수증', '${current.length}건', Icons.receipt)),
-                const SizedBox(width: 12),
-                Expanded(child: _stat('회사 지출', '₩${money.format(company)}', Icons.business)),
+                Expanded(child: _stat('이번 달 건수', '${current.length}건', Icons.receipt)),
               ],
             ),
             const SizedBox(height: 24),
@@ -357,7 +475,7 @@ class _HomePageState extends State<HomePage> {
             ...current.take(5).map(
               (r) => ListTile(
                 contentPadding: EdgeInsets.zero,
-                leading: Icon(r['expense_type'] == 'company' ? Icons.business : Icons.person),
+                leading: Icon(mode == AppMode.company ? Icons.business : Icons.person),
                 title: Text(purposeDisplayText(r['purpose']?.toString())),
                 subtitle: Text('${r['used_on']} · ${categoryDisplayLabel(r['category']?.toString(), r['purpose']?.toString())}'),
                 trailing: Text('₩${money.format((r['amount'] as num?)?.toInt() ?? 0)}'),
@@ -390,7 +508,8 @@ class _HomePageState extends State<HomePage> {
 }
 
 class ReceiptEntryPage extends StatefulWidget {
-  const ReceiptEntryPage({super.key});
+  const ReceiptEntryPage({super.key, required this.mode});
+  final AppMode mode;
   @override
   State<ReceiptEntryPage> createState() => _ReceiptEntryPageState();
 }
@@ -405,7 +524,7 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
   final place = TextEditingController();
   final memo = TextEditingController();
   File? image;
-  String expenseType = 'personal';
+  String get expenseType => widget.mode.expenseType;
   String category = 'other';
   String ocrText = '';
   bool busy = false;
@@ -570,16 +689,7 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
   Widget build(BuildContext context) => ListView(
     padding: const EdgeInsets.all(20),
     children: [
-      const Text('영수증 등록', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
-      const SizedBox(height: 12),
-      SegmentedButton<String>(
-        segments: const [
-          ButtonSegment(value: 'personal', label: Text('개인 지출'), icon: Icon(Icons.person)),
-          ButtonSegment(value: 'company', label: Text('회사 지출'), icon: Icon(Icons.business)),
-        ],
-        selected: {expenseType},
-        onSelectionChanged: (v) => setState(() => expenseType = v.first),
-      ),
+      Text('${widget.mode.label} 지출 등록', style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
       const SizedBox(height: 12),
       Row(
         children: [
@@ -651,7 +761,8 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
 enum _ExpensePeriod { thisMonth, lastMonth, custom }
 
 class ExpensesPage extends StatefulWidget {
-  const ExpensesPage({super.key});
+  const ExpensesPage({super.key, required this.mode});
+  final AppMode mode;
   @override
   State<ExpensesPage> createState() => _ExpensesPageState();
 }
@@ -696,6 +807,7 @@ class _ExpensesPageState extends State<ExpensesPage> {
     final rows = await db
         .from('expenses')
         .select()
+        .eq('expense_type', widget.mode.expenseType)
         .gte('used_on', _dateText(start))
         .lte('used_on', _dateText(end))
         .order('used_on', ascending: !newestFirst)
@@ -807,7 +919,7 @@ class _ExpensesPageState extends State<ExpensesPage> {
               const SizedBox(height: 8),
               Row(
                 children: [
-                  Expanded(child: Text('조회 기간: ${_dateText(start)} ~ ${_dateText(end)}')),
+                  Expanded(child: Text('${widget.mode.label} · 조회 기간: ${_dateText(start)} ~ ${_dateText(end)}')),
                   TextButton.icon(
                     onPressed: _reload,
                     icon: const Icon(Icons.refresh, size: 18),
@@ -893,32 +1005,117 @@ class _ExpensesPageState extends State<ExpensesPage> {
   }
 }
 
-class StatisticsPage extends StatelessWidget {
-  const StatisticsPage({super.key, this.onRetry});
-  final VoidCallback? onRetry;
+class StatisticsPage extends StatefulWidget {
+  const StatisticsPage({super.key, required this.mode});
+  final AppMode mode;
   @override
-  Widget build(BuildContext context) => FutureBuilder(
-    future: db.from('expenses').select('expense_type,category,amount'),
+  State<StatisticsPage> createState() => _StatisticsPageState();
+}
+
+class _StatisticsPageState extends State<StatisticsPage> {
+  int year = DateTime.now().year;
+  int month = 0; // 0 = 전체
+  late Future<List<Map<String, dynamic>>> _future;
+
+  @override
+  void initState() {
+    super.initState();
+    _future = _load();
+  }
+
+  Future<List<Map<String, dynamic>>> _load() async {
+    final rows = await db
+        .from('expenses')
+        .select('used_on,category,amount')
+        .eq('expense_type', widget.mode.expenseType)
+        .order('used_on', ascending: false);
+    return List<Map<String, dynamic>>.from(rows as List);
+  }
+
+  void _reload() => setState(() => _future = _load());
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<List<Map<String, dynamic>>>(
+    future: _future,
     builder: (context, s) {
       if (s.hasError) {
         return _ErrorView(
           message: _localizeGeneralError(s.error, fallback: '지출 통계를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.'),
-          onRetry: onRetry,
+          onRetry: _reload,
         );
       }
       if (!s.hasData) return const Center(child: CircularProgressIndicator());
-      final rows = List<Map<String, dynamic>>.from(s.data as List);
-      int sum(String type) => rows.where((r) => r['expense_type'] == type).fold<int>(0, (a, r) => a + ((r['amount'] as num?)?.toInt() ?? 0));
+      final rows = s.data!;
+      final dataYears = rows
+          .map((r) => int.tryParse((r['used_on']?.toString() ?? '').split('-').first))
+          .whereType<int>()
+          .toSet();
+      final years = {...dataYears, DateTime.now().year, year}.toList()..sort((a, b) => b.compareTo(a));
+      final filtered = rows.where((r) => matchesYearMonth(r['used_on']?.toString(), year, month)).toList();
+      int sumOf(Iterable<Map<String, dynamic>> list) =>
+          list.fold<int>(0, (a, r) => a + ((r['amount'] as num?)?.toInt() ?? 0));
+      final total = sumOf(filtered);
+      const categories = ['meal', 'snack', 'fuel', 'parking', 'other'];
       return ListView(
         padding: const EdgeInsets.all(20),
         children: [
           const Text('지출 통계', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
-          ListTile(title: const Text('개인 지출'), trailing: Text('₩${money.format(sum('personal'))}')),
-          ListTile(title: const Text('회사 지출'), trailing: Text('₩${money.format(sum('company'))}')),
+          const SizedBox(height: 4),
+          Text('${widget.mode.label} 지출만 집계됩니다.', style: const TextStyle(fontSize: 12, color: Colors.grey)),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: DropdownButtonFormField<int>(
+                  key: ValueKey('stat-year-${years.join(',')}-$year'),
+                  initialValue: year,
+                  decoration: const InputDecoration(labelText: '연도', border: OutlineInputBorder()),
+                  items: years.map((y) => DropdownMenuItem(value: y, child: Text('$y년'))).toList(),
+                  onChanged: (v) {
+                    if (v != null) setState(() => year = v);
+                  },
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: DropdownButtonFormField<int>(
+                  key: ValueKey('stat-month-$month'),
+                  initialValue: month,
+                  decoration: const InputDecoration(labelText: '월', border: OutlineInputBorder()),
+                  items: [
+                    const DropdownMenuItem(value: 0, child: Text('전체')),
+                    ...List.generate(12, (i) => DropdownMenuItem(value: i + 1, child: Text('${i + 1}월'))),
+                  ],
+                  onChanged: (v) => setState(() => month = v ?? 0),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          Text('$year년 ${month == 0 ? '전체' : '$month월'} 총지출', style: Theme.of(context).textTheme.titleMedium),
+          Text('₩${money.format(total)}', style: Theme.of(context).textTheme.headlineMedium),
+          const SizedBox(height: 8),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(widget.mode == AppMode.personal ? Icons.person : Icons.business),
+            title: Text('${widget.mode.label} 지출'),
+            trailing: Text('₩${money.format(total)}'),
+          ),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.receipt_long),
+            title: const Text('내역 건수'),
+            trailing: Text('${filtered.length}건'),
+          ),
           const Divider(),
-          ...['meal', 'snack', 'fuel', 'parking', 'other'].map((c) {
-            final v = rows.where((r) => r['category'] == c).fold<int>(0, (a, r) => a + ((r['amount'] as num?)?.toInt() ?? 0));
-            return ListTile(title: Text(categoryLabel(c)), trailing: Text('₩${money.format(v)}'));
+          const Text('지출 종류별', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+          ...categories.map((c) {
+            final value = sumOf(filtered.where((r) => r['category'] == c));
+            return ListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(categoryLabel(c)),
+              trailing: Text('₩${money.format(value)}'),
+            );
           }),
         ],
       );
