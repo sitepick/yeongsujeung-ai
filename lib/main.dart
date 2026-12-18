@@ -606,12 +606,22 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
     try {
       final result = await recognizer.processImage(InputImage.fromFilePath(x.path));
       if (!mounted) return;
-      _parse(result.text);
+      // ML Kit이 2단 레이아웃 영수증을 블록 단위로 나누어 읽어도 좌표로 같은 가로줄을 복원한다.
+      final boxes = <OcrLineBox>[];
+      for (final block in result.blocks) {
+        for (final line in block.lines) {
+          final box = line.boundingBox;
+          boxes.add(OcrLineBox(line.text, box.left, box.top, box.right, box.bottom));
+        }
+      }
+      final reconstructed = reconstructReceiptText(boxes);
+      final recognizedText = reconstructed.trim().isNotEmpty ? reconstructed : result.text;
+      _parse(recognizedText);
       setState(() {
-        ocrText = result.text;
+        ocrText = recognizedText;
         scanned = true;
       });
-      if (result.text.trim().isEmpty) {
+      if (recognizedText.trim().isEmpty) {
         _showSnack(context, '영수증에서 글자를 찾지 못했습니다. 내용을 직접 입력해 주세요.');
       }
     } catch (e) {
