@@ -62,8 +62,8 @@ jobs:
               if needle not in text:
                   idx = text.find('<application')
                   if idx == -1:
-                      sys.exit('AndroidManifest.xml:  태그를 찾지 못했습니다.')
-                  text = text[:idx] + f'    \n' + text[idx:]
+                                            sys.exit('AndroidManifest.xml: <application> 태그를 찾지 못했습니다.')
+                  text = text[:idx] + f'    <uses-permission android:name="{needle}" />\n' + text[idx:]
           manifest.write_text(text, encoding='utf-8')
           print('--- AndroidManifest.xml ---')
           print(text)
@@ -135,7 +135,8 @@ jobs:
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: |
           flutter build apk --debug \
-            --build-number=${{ 1000 + github.run_number }} \
+
+            --build-number=$((1000 + GITHUB_RUN_NUMBER)) \
             --dart-define=SUPABASE_URL="${SUPABASE_URL}" \
             --dart-define=SUPABASE_ANON_KEY="${SUPABASE_ANON_KEY}"
 
