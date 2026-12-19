@@ -1,8 +1,24 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
+
+// 릴리즈 서명 정보는 저장소에 올리지 않는 android/key.properties에서 읽는다.
+// (key.properties / *.jks 는 .gitignore에 등록되어 있다. 파일이 없으면 debug 키로 서명한다.)
+val keystorePropertiesFile = rootProject.file("key.properties")
+val keystoreProperties = Properties().apply {
+    if (keystorePropertiesFile.exists()) {
+        FileInputStream(keystorePropertiesFile).use { load(it) }
+    }
+}
+val hasReleaseKeystore = keystorePropertiesFile.exists() &&
+    listOf("storeFile", "storePassword", "keyAlias", "keyPassword").all {
+        !keystoreProperties.getProperty(it).isNullOrBlank()
+    }
 
 android {
     namespace = "com.sitepick.receipt_ai"
@@ -35,11 +51,26 @@ android {
         manifestPlaceholders["admobApplicationId"] = "ca-app-pub-3940256099942544~3347511713"
     }
 
+    signingConfigs {
+        if (hasReleaseKeystore) {
+            create("release") {
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+                storeFile = file(keystoreProperties.getProperty("storeFile"))
+                storePassword = keystoreProperties.getProperty("storePassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            // key.properties(릴리즈 키스토어)가 준비되면 그 키로 서명하고,
+            // 아직 없으면(현재 로컬·CI 기본 상태) debug 키로 서명해 빌드가 깨지지 않게 한다.
+            signingConfig = if (hasReleaseKeystore) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             // 릴리즈 빌드(Play Store 배포용)에서만 실제 AdMob App ID를 사용한다.
             manifestPlaceholders["admobApplicationId"] = "ca-app-pub-1498809733418152~6210097693"
