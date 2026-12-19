@@ -660,52 +660,188 @@ String? parseMerchant(String text) {
   return candidates.first;
 }
 
-/// OCR 문구를 바탕으로 지출 종류를 1차 추천한다.
+/// OCR 문구를 바탕으로 지출 종류를 1차 추천한다(고정 8종).
 ///
 /// 영수증에 자주 나오는 한국 가맹점·품목 키워드를 기준으로 판단한다.
-/// 우선순위: 주유·충전 → 주차 → 간식(편의점·마트·카페·커피) → 명확한 기타(문구·자재·의약 등) → 식대(식당·배달)
+/// 우선순위: 교통(주유·충전·하이패스·주차) → 건강·의약 → 주거·공과금 → 업무·소모품
+/// → 생활용품 → 간식·카페(편의점·카페) → 식비(식당·배달) → 기타
 String suggestCategory(String text) {
-  // 1) 차량 유지비 · 주유 / 전기차 충전 / 하이패스
+  // 1) 교통: 주유·전기차 충전·하이패스·통행료, 주차
   if (RegExp(
     r'주유|주유소|휘발유|경유|고급유|등유|LPG|가스충전|충전소|전기차\s*충전|급속\s*충전|완속\s*충전|충전요금|'
-    r'S-?OIL|에스오일|GS칼텍스|SK에너지|현대오일뱅크|알뜰주유|하이패스|통행료|톨게이트',
+    r'S-?OIL|에스오일|GS칼텍스|SK에너지|현대오일뱅크|알뜰주유|하이패스|통행료|톨게이트|'
+    r'주차|파킹|발렛|공영주차|주차타워',
     caseSensitive: false,
   ).hasMatch(text)) {
-    return 'fuel';
+    return 'transport';
   }
 
-  // 2) 차량 유지비 · 주차
-  if (RegExp(r'주차|파킹|발렛|공영주차|주차타워').hasMatch(text)) return 'parking';
+  // 2) 건강·의약
+  if (RegExp(
+    r'약국|의원|병원|한의원|치과|건강식품|영양제|제약|의료비|진료비|처방',
+    caseSensitive: false,
+  ).hasMatch(text)) {
+    return 'health';
+  }
 
-  // 3) 간식 · 편의점 · 마트 · 카페/커피
+  // 3) 주거·공과금
+  if (RegExp(
+    r'가스\s*요금|전기\s*요금|수도\s*요금|관리비|월세|임대료|난방비|통신비|휴대폰\s*요금|인터넷\s*요금|보험료|'
+    r'한전|한국전력|도시가스|상수도',
+    caseSensitive: false,
+  ).hasMatch(text)) {
+    return 'housing';
+  }
+
+  // 4) 간식·카페: 편의점 브랜드(CU·GS25 등)·카페·커피·베이커리·간식
   //    편의점 브랜드(CU·GS25 등)는 '최근영수증발행인쇄' 같은 본문 문구의 '인쇄' 키워드보다 먼저 판단한다.
   if (RegExp(
     r'(?<![A-Za-z])CU(?![A-Za-z])|GS25|세븐일레븐|이마트24|미니스톱|스토어24|'
-    r'편의점|마트|슈퍼|과자|음료|스낵|아이스크림|초콜릿|젤리|캔디|사탕|생수|탄산|컵라면|즉석식품|'
-    r'아메리카노|카페라떼|라떼|에스프레소|커피|컴포즈|카페',
+    r'편의점|과자|음료|스낵|아이스크림|초콜릿|젤리|캔디|사탕|생수|탄산|컵라면|즉석식품|'
+    r'아메리카노|카페라떼|라떼|에스프레소|커피|컴포즈|카페|베이커리|제과|빵집|베이글|디저트|브런치|케이크|빵',
     caseSensitive: false,
   ).hasMatch(text)) {
     return 'snack';
   }
 
-  // 4) 생활용품·문구·자재·의약품 등 명확히 기타인 가맹점
+  // 5) 업무·소모품(문구·사무용품·자재·공구·전기재료)
   if (RegExp(
-    r'다이소|DAISO|문구|복사|인쇄|제본|자재|철물|공구|건재|전기\s*재료|약국|의원|병원|한의원|치과|세탁|크리닝|택배|우체국|'
-    r'가스\s*요금|전기\s*요금|수도\s*요금|관리비|통신비|휴대폰\s*요금|인터넷\s*요금|보험료',
+    r'문구|복사|인쇄|제본|자재|철물|공구|건재|전기\s*재료|사무용품|비품|소모품|토너|잉크|'
+    r'케이블|드릴|커터|배선|전선',
     caseSensitive: false,
   ).hasMatch(text)) {
-    return 'other';
+    return 'supplies';
   }
 
-  // 5) 식대 · 식당 · 배달
+  // 6) 생활용품(다이소·마트 생필품·세탁·택배 등)
   if (RegExp(
-    r'식당|음식점|한식|중식|일식|양식|분식|식사|레스토랑|베이커리|제과|빵집|베이글|디저트|브런치|'
+    r'다이소|DAISO|생활용품|생필품|마트|슈퍼|세탁|크리닝|택배|우체국|청소|주방|욕실|화장지|휴지|세제|수세미',
+    caseSensitive: false,
+  ).hasMatch(text)) {
+    return 'living';
+  }
+
+  // 7) 식비: 식당·배달
+  if (RegExp(
+    r'식당|음식점|한식|중식|일식|양식|분식|식사|레스토랑|'
     r'김밥|라면|우동|돈까스|돈가스|초밥|스시|횟집|국밥|찌개|백반|한정식|구이|고깃집|정육식당|치킨|피자|버거|햄버거|파스타|'
     r'떡볶이|만두|호프|주점|포차|뷔페|도시락|죽집|설렁탕|곰탕|삼겹살|삼겹|냉면|샐러드|'
     r'순두부|갈비탕|갈비|짬뽕|짜장|중화|족발|보쌈|정식|칼국수|수제비|국수|라멘|샤브|해장국|감자탕|부대찌개|곱창|막창|회관|가든|반점|맛집|'
     r'배달|배민|배달의민족|쿠팡이츠|요기요|땡겨요',
   ).hasMatch(text)) {
-    return 'meal';
+    return 'food';
   }
   return 'other';
+}
+
+// ---------------------------------------------------------------------------
+// 품목 추출
+// ---------------------------------------------------------------------------
+
+final RegExp _itemAmountToken = RegExp(r'^\d{1,3}(?:,\d{3})+$|^\d{3,9}$');
+
+final RegExp _itemExcludedPattern = RegExp(
+  r'영수증|매출전표|신용승인|카드|승인|사업자|대표|주\s*소|TEL|PHONE|전화|팩스|합\s*계|총\s*액|판매금액|공급가|부가세|'
+  r'과세|세액|할인|금액|상\s*품\s*명|품\s*명|단\s*가|수\s*량|결제|거스름|주문|포인트|적립|교환|환불|감사|'
+  r'계산|영업|안내|발행|인쇄|예시|이용|가맹점|단말기|전표|거래',
+  caseSensitive: false,
+);
+
+bool _isItemExcludedLine(String line) {
+  if (_itemExcludedPattern.hasMatch(line)) return true;
+  if (_identifierLabelPattern.hasMatch(line)) return true;
+  if (_merchantNoisePattern.hasMatch(line.replaceAll(' ', ''))) return true;
+  if (_businessNumberPattern.hasMatch(line)) return true;
+  if (RegExp(r'(?:19|20)\d{2}\s*[.\-/년]').hasMatch(line)) return true;
+  if (RegExp(r'\d{1,2}:\d{2}').hasMatch(line)) return true;
+  if (RegExp(r'(?<![\d,])\d{7,}(?![\d,])').hasMatch(line)) return true;
+  if (RegExp(r'(?:로|길)\s*\d+(?:-\d+)?').hasMatch(line)) return true;
+  return false;
+}
+
+bool _looksLikeItemName(String name) {
+  final text = name.replaceAll(RegExp(r'\s+'), ' ').trim();
+  if (text.length < 2 || text.length > 40) return false;
+  if (!RegExp(r'[가-힣A-Za-z]').hasMatch(text)) return false;
+  if (RegExp(r'^[\d\s,.\-()]+$').hasMatch(text)) return false;
+  if (_itemExcludedPattern.hasMatch(text)) return false;
+  if (_businessNumberPattern.hasMatch(text)) return false;
+  if (RegExp(r'\d{1,3}(?:,\d{3})+').hasMatch(text)) return false;
+  if (text.endsWith(':') || text.endsWith('：')) return false;
+  return true;
+}
+
+/// `품명 단가 수량 금액` 형태의 줄(또는 `품명 금액` 줄)에서 품명만 꺼낸다.
+/// 금액·수량·단가 숫자 토막은 오른쪽부터 차례로 떼어 낸다.
+String? _itemNameFromPriceLine(String line) {
+  var text = line.trim();
+  if (text.isEmpty) return null;
+  final tokens = text.split(RegExp(r'\s+'));
+  if (tokens.length < 2) return null;
+  var end = tokens.length;
+  var removedAmount = false;
+  while (end > 1) {
+    final raw = tokens[end - 1].replaceAll(RegExp(r'원$'), '');
+    if (_itemAmountToken.hasMatch(raw)) {
+      final value = int.tryParse(raw.replaceAll(',', ''));
+      if (value != null && value >= 100 && value <= 99999999) {
+        end--;
+        removedAmount = true;
+        continue;
+      }
+    }
+    // 금액 뒤에 붙은 1~3자리 수량(예: `2,000 1 2,000`의 `1`)
+    if (removedAmount && RegExp(r'^\d{1,3}$').hasMatch(raw)) {
+      end--;
+      continue;
+    }
+    break;
+  }
+  if (!removedAmount) return null;
+  final name = tokens.sublist(0, end).join(' ').trim();
+  if (name.isEmpty) return null;
+  return name;
+}
+
+/// OCR 원문에서 대표 품목(여러 개면 `이름, 이름` 형태)을 추출한다. 찾지 못하면 null.
+///
+/// 영수증의 `품명 단가 수량 금액` 줄에서 품명만 모은다. 화면에 채울 때는
+/// `formatItemDisplay`로 맨 앞 1개 + ` 등` 표기로 바꿔 쓴다.
+String? parseItem(String text) {
+  final source = _normalizeAmountSpacing(text);
+  final lines = source
+      .split('\n')
+      .map((line) => line.replaceAll(RegExp(r'\s+'), ' ').trim())
+      .where((line) => line.isNotEmpty)
+      .toList();
+  final items = <String>[];
+  for (var i = 0; i < lines.length; i++) {
+    final line = lines[i];
+    if (_isItemExcludedLine(line)) continue;
+    String? name = _itemNameFromPriceLine(line);
+    if (name == null || !_looksLikeItemName(name)) {
+      // `000020 10,500 1 10,500`처럼 품목 코드만 있는 금액 줄은 바로 위 줄을 품명으로 본다.
+      final hasPrice = _itemNameFromPriceLine(line) != null;
+      if (hasPrice && i > 0) {
+        final previous = lines[i - 1];
+        if (_looksLikeItemName(previous) && !_isItemExcludedLine(previous)) {
+          final prevTokens = previous.split(RegExp(r'\s+'));
+          // 바로 위 줄이 금액 줄이면 품명 후보로 쓰지 않는다.
+          if (_itemNameFromPriceLine(previous) == null) {
+            name = previous;
+          } else if (prevTokens.length <= 6 &&
+              RegExp(r'[가-힣A-Za-z]').hasMatch(previous) &&
+              !RegExp(r'\d{1,3}(?:,\d{3})+').hasMatch(previous)) {
+            name = previous;
+          }
+        }
+      }
+    }
+    if (name == null || !_looksLikeItemName(name)) continue;
+    final cleaned = name.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (!items.contains(cleaned)) items.add(cleaned);
+    if (items.length >= 5) break;
+  }
+  if (items.isEmpty) return null;
+  return items.join(', ');
 }

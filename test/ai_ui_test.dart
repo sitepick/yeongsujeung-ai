@@ -179,7 +179,7 @@ void main() {
       expect(find.text('2026-12-18'), findsOneWidget);
       expect(find.text('18,000'), findsOneWidget);
       expect(find.text('알콩달콩순두부'), findsOneWidget);
-      expect(find.text('식대'), findsOneWidget);
+      expect(tester.widget<ChoiceChip>(find.byKey(const ValueKey('category-chip-food'))).selected, isTrue);
       expect(find.text('점심 식사 (순두부)'), findsOneWidget);
       expect(find.textContaining('AI 정밀 판독 결과를 채웠습니다.'), findsOneWidget);
       // 충전·차감·남은 횟수 문구는 더 이상 없다.
@@ -187,7 +187,7 @@ void main() {
       expect(find.textContaining('남은 횟수'), findsNothing);
     });
 
-    testWidgets('AI 정밀 판독: 기타 분류면 직접 분류 칸도 채워진다', (tester) async {
+    testWidgets('AI 정밀 판독: 기타 분류면 기타 칩이 선택되고 직접 입력 칸 없이 품목만 채워진다', (tester) async {
       await _openEntryWithPhoto(tester);
       AdService.showRewardedAdOverride = () async => RewardedAdResult.rewarded;
       ReceiptAiService.analyzeOverride = () async => _aiResult(
@@ -205,9 +205,9 @@ void main() {
 
       expect(find.text('8,000'), findsOneWidget);
       expect(find.text('OO약국'), findsOneWidget);
-      expect(find.text('기타'), findsWidgets);
-      expect(find.text('기타 지출 종류 (직접 입력)'), findsOneWidget);
-      expect(find.text('약국'), findsOneWidget);
+      expect(tester.widget<ChoiceChip>(find.byKey(const ValueKey('category-chip-other'))).selected, isTrue);
+      expect(find.textContaining('기타 지출 종류 (직접 입력)'), findsNothing);
+      expect(find.text('약국'), findsNothing);
       expect(find.text('감기약'), findsOneWidget);
     });
 
@@ -370,7 +370,7 @@ void main() {
     testWidgets('빠른 판독으로 채운 값을 한 건만 저장하고 저장 뒤 화면을 비운다', (tester) async {
       await _openEntryWithPhoto(tester);
       await tester.enterText(
-        find.widgetWithText(TextFormField, '사용 용도 (직접 입력)'),
+        find.widgetWithText(TextFormField, '품목 (직접 입력)'),
         '점심 식사',
       );
 

@@ -129,7 +129,7 @@ void main() {
       final text = reconstructReceiptText(boxes);
       expect(parseMerchant(text), '알콩달콩순두부');
       expect(parseAmount(text), 18000);
-      expect(suggestCategory(text), 'meal');
+      expect(suggestCategory(text), 'food');
     });
 
     test('카드 전표 노이즈 줄은 상호명으로 쓰지 않는다', () {
@@ -169,41 +169,41 @@ void main() {
 
   group('suggestCategory', () {
     test('키워드로 지출 종류를 추천한다', () {
-      expect(suggestCategory('SK주유소 휘발유'), 'fuel');
-      expect(suggestCategory('공영주차장'), 'parking');
-      expect(suggestCategory('김밥천국 식당'), 'meal');
+      expect(suggestCategory('SK주유소 휘발유'), 'transport');
+      expect(suggestCategory('공영주차장'), 'transport');
+      expect(suggestCategory('김밥천국 식당'), 'food');
       expect(suggestCategory('GS25 편의점'), 'snack');
-      expect(suggestCategory('문구점'), 'other');
+      expect(suggestCategory('문구점'), 'supplies');
     });
 
     test('한국 영수증 실무 키워드로 세부 추천한다', () {
-      expect(suggestCategory('GS칼텍스 셀프주유소 경유'), 'fuel');
-      expect(suggestCategory('전기차 급속충전 요금'), 'fuel');
-      expect(suggestCategory('하이패스 통행료'), 'fuel');
-      expect(suggestCategory('주차타워 2시간'), 'parking');
-      expect(suggestCategory('배달의민족 치킨'), 'meal');
+      expect(suggestCategory('GS칼텍스 셀프주유소 경유'), 'transport');
+      expect(suggestCategory('전기차 급속충전 요금'), 'transport');
+      expect(suggestCategory('하이패스 통행료'), 'transport');
+      expect(suggestCategory('주차타워 2시간'), 'transport');
+      expect(suggestCategory('배달의민족 치킨'), 'food');
       expect(suggestCategory('스타벅스 카페 아메리카노'), 'snack');
       expect(suggestCategory('CU 편의점 도시락'), 'snack');
       expect(suggestCategory('이마트24 생수 과자'), 'snack');
-      expect(suggestCategory('다이소 생활용품'), 'other');
-      expect(suggestCategory('전기 자재 철물'), 'other');
+      expect(suggestCategory('다이소 생활용품'), 'living');
+      expect(suggestCategory('전기 자재 철물'), 'supplies');
     });
 
     test('한국 음식점 상호·메뉴 단어를 식대로 분류한다', () {
-      expect(suggestCategory('알콩달콩순두부'), 'meal');
-      expect(suggestCategory('부산 해장국'), 'meal');
-      expect(suggestCategory('원조 감자탕'), 'meal');
-      expect(suggestCategory('동래 칼국수'), 'meal');
-      expect(suggestCategory('중화반점'), 'meal');
-      expect(suggestCategory('홍콩반점'), 'meal');
-      expect(suggestCategory('족발보쌈'), 'meal');
-      expect(suggestCategory('한우곱창'), 'meal');
-      expect(suggestCategory('샤브샤브'), 'meal');
-      expect(suggestCategory('김치찌개'), 'meal');
-      expect(suggestCategory('돼지국밥'), 'meal');
-      expect(suggestCategory('시원한냉면'), 'meal');
-      expect(suggestCategory('옛날짬뽕'), 'meal');
-      expect(suggestCategory('시골밥상 백반정식'), 'meal');
+      expect(suggestCategory('알콩달콩순두부'), 'food');
+      expect(suggestCategory('부산 해장국'), 'food');
+      expect(suggestCategory('원조 감자탕'), 'food');
+      expect(suggestCategory('동래 칼국수'), 'food');
+      expect(suggestCategory('중화반점'), 'food');
+      expect(suggestCategory('홍콩반점'), 'food');
+      expect(suggestCategory('족발보쌈'), 'food');
+      expect(suggestCategory('한우곱창'), 'food');
+      expect(suggestCategory('샤브샤브'), 'food');
+      expect(suggestCategory('김치찌개'), 'food');
+      expect(suggestCategory('돼지국밥'), 'food');
+      expect(suggestCategory('시원한냉면'), 'food');
+      expect(suggestCategory('옛날짬뽕'), 'food');
+      expect(suggestCategory('시골밥상 백반정식'), 'food');
     });
 
     test('편의점 브랜드와 커피·카페는 간식으로 분류한다', () {
@@ -235,7 +235,7 @@ void main() {
       expect(parseUsedOn(text), '2026-12-01');
       expect(parseAmount(text), 18000);
       expect(parseMerchant(text), '알콩달콩순두부');
-      expect(suggestCategory(text), 'meal');
+      expect(suggestCategory(text), 'food');
     });
 
     test('1-2. 승인NO·가맹점NO·전표NO·거래번호·단말기·사업자NO의 7자리 이상 숫자는 금액에서 제외한다', () {
@@ -280,7 +280,7 @@ void main() {
       expect(parseUsedOn(text), '2026-12-03');
       expect(parseAmount(text), 10500);
       expect(parseMerchant(text), '토모니라멘');
-      expect(suggestCategory(text), 'meal');
+      expect(suggestCategory(text), 'food');
     });
 
     test('2-2. [매장명]·매장명:·상호:·상호명: 접두사를 제거한다', () {
@@ -415,6 +415,54 @@ HOT카페라떼(T)   3,500   1   3,500
         expect(parseMerchant(reconstructed), '컴포즈커피 녹산공단점');
         expect(suggestCategory(reconstructed), 'snack');
       }
+    });
+  });
+
+  group('고정 8종 분류 추천', () {
+    test('건강·의약 / 주거·공과금 / 생활용품 / 업무·소모품을 구분한다', () {
+      expect(suggestCategory('OO약국 감기약'), 'health');
+      expect(suggestCategory('김내과의원 진료비'), 'health');
+      expect(suggestCategory('한국전력공사 전기요금'), 'housing');
+      expect(suggestCategory('도시가스 요금'), 'housing');
+      expect(suggestCategory('아파트 관리비'), 'housing');
+      expect(suggestCategory('다이소 생활용품'), 'living');
+      expect(suggestCategory('크리닝 세탁'), 'living');
+      expect(suggestCategory('문구점 노트'), 'supplies');
+      expect(suggestCategory('철물 공구'), 'supplies');
+      expect(suggestCategory('전기 재료 케이블'), 'supplies');
+      expect(suggestCategory('스타벅스 카페'), 'snack');
+      expect(suggestCategory('알콩달콩순두부'), 'food');
+      expect(suggestCategory('알수없는가맹점'), 'other');
+    });
+  });
+
+  group('parseItem 품목 추출', () {
+    test('품명·단가·수량·금액 줄에서 품명만 모아 쉼표로 잇는다', () {
+      const text = '''
+마일로 녹산점
+상 품 명   단 가 수 량   금 액
+ICE아메리카노(T)   2,000   1   2,000
+▶커피 변경없음     0   1   0
+HOT카페라떼(T)   3,500   1   3,500
+합 계 금 액          5,500
+''';
+      expect(parseItem(text), 'ICE아메리카노(T), HOT카페라떼(T)');
+    });
+
+    test('품목 코드 줄은 바로 위 줄을 품명으로 본다', () {
+      const text = '''
+토모니라멘
+상 품 명    단 가  수 량    금 액
+키라이(매운)돈코츠
+000020    10, 500   1    10, 500
+합 계 금 액    10, 500
+''';
+      expect(parseItem(text), '키라이(매운)돈코츠');
+    });
+
+    test('금액·합계·상호 줄만 있으면 null', () {
+      expect(parseItem('빠른판독매장\n2026-12-01\n9,000원'), isNull);
+      expect(parseItem(''), isNull);
     });
   });
 }

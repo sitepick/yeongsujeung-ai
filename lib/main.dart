@@ -14,6 +14,7 @@ import 'package:share_plus/share_plus.dart' show ShareParams, SharePlus;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'ad_service.dart';
+import 'app_strings.dart';
 import 'error_messages.dart';
 import 'expense_export.dart';
 import 'expense_format.dart';
@@ -27,19 +28,17 @@ const supabaseUrl = String.fromEnvironment('SUPABASE_URL');
 const supabaseAnonKey = String.fromEnvironment('SUPABASE_ANON_KEY');
 final money = NumberFormat('#,##0', 'ko_KR');
 
-const List<DropdownMenuItem<String>> _categoryMenuItems = [
-  DropdownMenuItem(value: 'meal', child: Text('식대')),
-  DropdownMenuItem(value: 'snack', child: Text('간식')),
-  DropdownMenuItem(value: 'fuel', child: Text('차량 유지비 - 주유')),
-  DropdownMenuItem(value: 'parking', child: Text('차량 유지비 - 주차')),
-  DropdownMenuItem(value: 'other', child: Text('기타')),
-];
-
-// 화면에 영어 예외 원문이 그대로 노출되지 않도록 한국어 안내로 바꾼다.
-String _localizeAuthError(String msg, {String fallback = defaultAuthErrorMessage}) =>
-    localizeAuthError(msg, fallback: fallback);
-String _localizeGeneralError(Object? error, {String fallback = defaultGeneralErrorMessage}) =>
-    localizeGeneralError(error, fallback: fallback);
+// 화면에 영어 예외 원문이 그대로 노출되지 않도록 현재 언어 안내로 바꾼다.
+String _localizeAuthError(
+  String msg, {
+  String? fallback,
+  AppLanguage language = AppLanguage.ko,
+}) => localizeAuthError(msg, fallback: fallback, language: language);
+String _localizeGeneralError(
+  Object? error, {
+  String? fallback,
+  AppLanguage language = AppLanguage.ko,
+}) => localizeGeneralError(error, fallback: fallback, language: language);
 
 void _showSnack(BuildContext context, String message) {
   ScaffoldMessenger.of(context)
@@ -54,15 +53,13 @@ bool _isOutsideCurrentMonth(String usedOn) {
   return !usedOn.trim().startsWith(thisMonth);
 }
 
-/// 이번 달이 아닌 날짜를 저장했을 때 덧붙이는 안내 문구.
-const String _outOfMonthSaveHint = "내역 탭 → '전체' 또는 해당 월에서 확인할 수 있습니다.";
-
 /// 개인 지출 관리 모드와 회사 지출 관리 모드.
 enum AppMode { personal, company }
 
 extension AppModeInfo on AppMode {
-  String get label => this == AppMode.personal ? '개인' : '회사';
-  String get title => this == AppMode.personal ? '개인 지출 관리' : '회사 지출 관리';
+  String label(AppStrings s) => s[this == AppMode.personal ? 'modePersonal' : 'modeCompany'];
+  String title(AppStrings s) =>
+      s[this == AppMode.personal ? 'personalModeTitle' : 'companyModeTitle'];
   String get expenseType => this == AppMode.personal ? 'personal' : 'company';
   AppMode get opposite => this == AppMode.personal ? AppMode.company : AppMode.personal;
 }
@@ -72,12 +69,14 @@ Future<void> main() async {
   // 처리되지 않은 예외가 앱을 즉시 종료시키지 않도록 전역 오류 핸들러를 등록한다.
   FlutterError.onError = (FlutterErrorDetails details) {
     FlutterError.presentError(details);
-    debugPrint('Flutter 오류: ${details.exceptionAsString()}');
+    debugPrint('Flutter error: ${details.exceptionAsString()}');
   };
   PlatformDispatcher.instance.onError = (Object error, StackTrace stack) {
-    debugPrint('처리되지 않은 비동기 오류: $error\n$stack');
+    debugPrint('Unhandled async error: $error\n$stack');
     return true;
   };
+  // 첫 실행이면 기기 언어(ko/en/ja, 그 외 English)로 언어를 정하고 저장된 설정이 있으면 그대로 쓴다.
+  await AppLanguageController.instance.load();
   if (supabaseUrl.isNotEmpty && supabaseAnonKey.isNotEmpty) {
     await Supabase.initialize(url: supabaseUrl, publishableKey: supabaseAnonKey);
   }
@@ -93,30 +92,42 @@ SupabaseClient get db => Supabase.instance.client;
 class ReceiptAiApp extends StatelessWidget {
   const ReceiptAiApp({super.key});
   @override
-  Widget build(BuildContext context) => MaterialApp(
-    title: '영수증 AI',
-    debugShowCheckedModeBanner: false,
-    locale: const Locale('ko', 'KR'),
-    supportedLocales: const [Locale('ko', 'KR')],
-    // ignore: deprecated_member_use
-    localizationsDelegates: GlobalMaterialLocalizations.delegates,
-    theme: ThemeData(colorSchemeSeed: const Color(0xff176b55), useMaterial3: true),
-    home: cloudReady ? const AuthGate() : const SetupNotice(),
+  Widget build(BuildContext context) => ValueListenableBuilder<AppLanguage>(
+    valueListenable: AppLanguageController.instance,
+    builder: (context, language, _) {
+      final s = AppStrings(language);
+      return AppLanguageScope(
+        notifier: AppLanguageController.instance,
+        child: MaterialApp(
+          title: s['appTitle'],
+          debugShowCheckedModeBanner: false,
+          locale: language.locale,
+          supportedLocales: AppLanguage.supportedLocales,
+          // ignore: deprecated_member_use
+          localizationsDelegates: GlobalMaterialLocalizations.delegates,
+          theme: ThemeData(colorSchemeSeed: const Color(0xff176b55), useMaterial3: true),
+          home: cloudReady ? const AuthGate() : const SetupNotice(),
+        ),
+      );
+    },
   );
 }
 
 class SetupNotice extends StatelessWidget {
   const SetupNotice({super.key});
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('영수증 AI')),
-    body: const SafeArea(
-      child: Padding(
-        padding: EdgeInsets.all(24),
-        child: Text('앱의 클라우드 연결 설정이 아직 완료되지 않았습니다.\n\n앱을 최신 버전으로 다시 설치하거나 관리자에게 문의해 주세요.'),
+  Widget build(BuildContext context) {
+    final s = AppStrings.of(context);
+    return Scaffold(
+      appBar: AppBar(title: Text(s['appTitle'])),
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Text(s['setupNoticeBody']),
+        ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 class AuthGate extends StatefulWidget {
@@ -152,6 +163,7 @@ class _AuthGateState extends State<AuthGate> {
 
   Future<void> _ensureSession() async {
     if (!mounted || _connecting || db.auth.currentUser != null) return;
+    final s = AppStrings.of(context);
     setState(() {
       _connecting = true;
       _error = null;
@@ -159,20 +171,24 @@ class _AuthGateState extends State<AuthGate> {
     try {
       await db.auth.signInAnonymously();
     } on AuthException catch (e) {
-      debugPrint('기기 자동 연결 오류: ${e.message}');
+      debugPrint('Auto-connect auth error: ${e.message}');
       if (mounted) {
         setState(() {
           _connecting = false;
-          _error = _localizeAuthError(e.message, fallback: '기기 자동 연결에 실패했습니다. 잠시 후 다시 시도해 주세요.');
+          _error = _localizeAuthError(
+            e.message,
+            fallback: s['autoConnectFailed'],
+            language: s.language,
+          );
         });
       }
       return;
     } catch (e) {
-      debugPrint('기기 자동 연결 오류: $e');
+      debugPrint('Auto-connect error: $e');
       if (mounted) {
         setState(() {
           _connecting = false;
-          _error = _localizeGeneralError(e, fallback: '기기 자동 연결에 실패했습니다. 잠시 후 다시 시도해 주세요.');
+          _error = _localizeGeneralError(e, fallback: s['autoConnectFailed'], language: s.language);
         });
       }
       return;
@@ -181,7 +197,7 @@ class _AuthGateState extends State<AuthGate> {
     if (db.auth.currentUser == null) {
       setState(() {
         _connecting = false;
-        _error = '기기 자동 연결에 실패했습니다. 잠시 후 다시 시도해 주세요.';
+        _error = s['autoConnectFailed'];
       });
       return;
     }
@@ -192,6 +208,7 @@ class _AuthGateState extends State<AuthGate> {
   Widget build(BuildContext context) => StreamBuilder<AuthState>(
     stream: db.auth.onAuthStateChange,
     builder: (context, snapshot) {
+      final s = AppStrings.of(context);
       if (db.auth.currentUser != null) {
         final mode = _mode;
         if (mode == null) {
@@ -210,7 +227,7 @@ class _AuthGateState extends State<AuthGate> {
           ),
         );
       }
-      return const _LoadingView(message: '기기 자동 연결을 준비하는 중입니다...');
+      return _LoadingView(message: s['autoConnecting']);
     },
   );
 }
@@ -233,14 +250,15 @@ class _LoginPageState extends State<LoginPage> {
   }
 
   Future<void> submit() async {
+    final s = AppStrings.of(context);
     final emailText = email.text.trim();
     final passwordText = password.text;
     if (emailText.isEmpty || !RegExp(r'^[^@\s]+@[^@\s]+$').hasMatch(emailText)) {
-      _showSnack(context, '이메일 주소를 정확히 입력해 주세요. (예: name@naver.com)');
+      _showSnack(context, s['emailInvalid']);
       return;
     }
     if (passwordText.length < 6) {
-      _showSnack(context, '비밀번호는 6자 이상으로 입력해 주세요.');
+      _showSnack(context, s['passwordTooShort']);
       return;
     }
     setState(() => busy = true);
@@ -250,56 +268,66 @@ class _LoginPageState extends State<LoginPage> {
         if (!mounted) return;
         _showSnack(
           context,
-          res.session == null
-              ? '가입 확인 메일을 보냈습니다. 메일함에서 인증 링크를 눌러 주세요.'
-              : '회원가입이 완료되었습니다.',
+          res.session == null ? s['signupEmailSent'] : s['signupComplete'],
         );
       } else {
         await db.auth.signInWithPassword(email: emailText, password: passwordText);
       }
     } on AuthException catch (e) {
-      debugPrint('로그인 오류: ${e.message}');
-      if (mounted) _showSnack(context, _localizeAuthError(e.message));
+      debugPrint('Login error: ${e.message}');
+      if (mounted) _showSnack(context, _localizeAuthError(e.message, language: s.language));
     } catch (e) {
-      debugPrint('로그인 오류: $e');
-      if (mounted) _showSnack(context, _localizeGeneralError(e));
+      debugPrint('Login error: $e');
+      if (mounted) _showSnack(context, _localizeGeneralError(e, language: s.language));
     } finally {
       if (mounted) setState(() => busy = false);
     }
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('영수증 AI')),
-    body: SafeArea(
-      child: ListView(
-        padding: const EdgeInsets.all(24),
-        children: [
-          const Icon(Icons.receipt_long, size: 64, color: Color(0xff176b55)),
-          Text(signup ? '회원가입' : '로그인', style: Theme.of(context).textTheme.headlineMedium),
-          TextField(
-            controller: email,
-            keyboardType: TextInputType.emailAddress,
-            textInputAction: TextInputAction.next,
-            autocorrect: false,
-            decoration: const InputDecoration(labelText: '이메일', hintText: '예: name@naver.com'),
-          ),
-          TextField(
-            controller: password,
-            obscureText: true,
-            textInputAction: TextInputAction.done,
-            onSubmitted: (_) {
-              if (!busy) submit();
-            },
-            decoration: const InputDecoration(labelText: '비밀번호', helperText: '6자 이상 입력'),
-          ),
-          const SizedBox(height: 20),
-          FilledButton(onPressed: busy ? null : submit, child: Text(busy ? '처리 중...' : signup ? '가입하기' : '로그인')),
-          TextButton(onPressed: () => setState(() => signup = !signup), child: Text(signup ? '로그인으로 돌아가기' : '회원가입')),
-        ],
+  Widget build(BuildContext context) {
+    final s = AppStrings.of(context);
+    return Scaffold(
+      appBar: AppBar(title: Text(s['appTitle'])),
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(24),
+          children: [
+            const Icon(Icons.receipt_long, size: 64, color: Color(0xff176b55)),
+            Text(s[signup ? 'signup' : 'login'], style: Theme.of(context).textTheme.headlineMedium),
+            TextField(
+              controller: email,
+              keyboardType: TextInputType.emailAddress,
+              textInputAction: TextInputAction.next,
+              autocorrect: false,
+              decoration: InputDecoration(labelText: s['emailLabel'], hintText: s['emailHint']),
+            ),
+            TextField(
+              controller: password,
+              obscureText: true,
+              textInputAction: TextInputAction.done,
+              onSubmitted: (_) {
+                if (!busy) submit();
+              },
+              decoration: InputDecoration(
+                labelText: s['passwordLabel'],
+                helperText: s['passwordHelper'],
+              ),
+            ),
+            const SizedBox(height: 20),
+            FilledButton(
+              onPressed: busy ? null : submit,
+              child: Text(busy ? s['processing'] : s[signup ? 'signUpButton' : 'login']),
+            ),
+            TextButton(
+              onPressed: () => setState(() => signup = !signup),
+              child: Text(s[signup ? 'backToLogin' : 'signup']),
+            ),
+          ],
+        ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 class ModeSelectPage extends StatelessWidget {
@@ -307,34 +335,37 @@ class ModeSelectPage extends StatelessWidget {
   final ValueChanged<AppMode> onSelect;
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('영수증 AI')),
-    body: SafeArea(
-      child: ListView(
-        padding: const EdgeInsets.all(24),
-        children: [
-          const SizedBox(height: 16),
-          const Text('어떤 지출을 관리할까요?', style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 8),
-          const Text('개인 지출과 회사 지출은 따로 보관됩니다. 화면 위의 모드 버튼으로 언제든지 바꿀 수 있습니다.'),
-          const SizedBox(height: 24),
-          _ModeCard(
-            icon: Icons.person,
-            title: '개인 지출 관리',
-            description: '개인 카드·현금 지출을 기록하고 통계로 확인합니다.',
-            onTap: () => onSelect(AppMode.personal),
-          ),
-          const SizedBox(height: 16),
-          _ModeCard(
-            icon: Icons.business,
-            title: '회사 지출 관리',
-            description: '회사 지출을 사용 장소·비고와 함께 기록하고 통계로 확인합니다.',
-            onTap: () => onSelect(AppMode.company),
-          ),
-        ],
+  Widget build(BuildContext context) {
+    final s = AppStrings.of(context);
+    return Scaffold(
+      appBar: AppBar(title: Text(s['appTitle'])),
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(24),
+          children: [
+            const SizedBox(height: 16),
+            Text(s['modeSelectQuestion'], style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 8),
+            Text(s['modeSelectDescription']),
+            const SizedBox(height: 24),
+            _ModeCard(
+              icon: Icons.person,
+              title: AppMode.personal.title(s),
+              description: s['personalModeDesc'],
+              onTap: () => onSelect(AppMode.personal),
+            ),
+            const SizedBox(height: 16),
+            _ModeCard(
+              icon: Icons.business,
+              title: AppMode.company.title(s),
+              description: s['companyModeDesc'],
+              onTap: () => onSelect(AppMode.company),
+            ),
+          ],
+        ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 class _ModeCard extends StatelessWidget {
@@ -411,16 +442,21 @@ class _HomePageState extends State<HomePage> {
       tab = 0;
       _refreshTick++;
     });
-    _showSnack(context, '${mode.label} 모드로 전환했습니다.');
+    final strings = AppStrings.of(context);
+    _showSnack(context, strings.tr('switchedToMode', {'mode': mode.label(strings)}));
   }
 
   Future<void> _signOut() async {
     try {
       await db.auth.signOut();
     } catch (e) {
-      debugPrint('로그아웃 오류: $e');
+      debugPrint('Sign out error: $e');
       if (!mounted) return;
-      _showSnack(context, _localizeGeneralError(e, fallback: '로그아웃에 실패했습니다. 잠시 후 다시 시도해 주세요.'));
+      final strings = AppStrings.of(context);
+      _showSnack(
+        context,
+        _localizeGeneralError(e, fallback: strings['logoutFailed'], language: strings.language),
+      );
     }
   }
 
@@ -428,6 +464,7 @@ class _HomePageState extends State<HomePage> {
   Widget build(BuildContext context) => StreamBuilder<AuthState>(
     stream: db.auth.onAuthStateChange,
     builder: (context, _) {
+      final strings = AppStrings.of(context);
       final user = db.auth.currentUser;
       final canSignOut = user != null && !user.isAnonymous;
       final pages = [
@@ -440,24 +477,24 @@ class _HomePageState extends State<HomePage> {
       ];
       return Scaffold(
         appBar: AppBar(
-          title: const Text('영수증 AI'),
+          title: Text(strings['appTitle']),
           actions: [
             ActionChip(
-              tooltip: '다른 모드로 전환',
+              tooltip: strings['switchModeTooltip'],
               avatar: const Icon(Icons.swap_horiz, size: 18),
-              label: Text('${mode.label} 모드'),
+              label: Text(strings.tr('modeButtonLabel', {'mode': mode.label(strings)})),
               onPressed: _toggleMode,
             ),
             if (widget.onExitMode != null)
               IconButton(
-                tooltip: '모드 선택 화면',
+                tooltip: strings['modeSelectScreen'],
                 onPressed: widget.onExitMode,
                 icon: const Icon(Icons.grid_view_outlined),
               ),
             // 익명 사용자는 로그아웃하면 새 익명 계정이 되어 기존 내역을 잃으므로 로그아웃 버튼을 숨긴다.
             if (canSignOut)
               IconButton(
-                tooltip: '로그아웃',
+                tooltip: strings['logout'],
                 onPressed: _signOut,
                 icon: const Icon(Icons.logout),
               ),
@@ -474,12 +511,12 @@ class _HomePageState extends State<HomePage> {
               NavigationBar(
                 selectedIndex: tab,
                 onDestinationSelected: (v) => setState(() => tab = v),
-                destinations: const [
-                  NavigationDestination(icon: Icon(Icons.home_outlined), label: '홈'),
-                  NavigationDestination(icon: Icon(Icons.receipt_long), label: '내역'),
-                  NavigationDestination(icon: Icon(Icons.add_circle_outline), label: '등록'),
-                  NavigationDestination(icon: Icon(Icons.bar_chart), label: '통계'),
-                  NavigationDestination(icon: Icon(Icons.settings_outlined), label: '설정'),
+                destinations: [
+                  NavigationDestination(icon: const Icon(Icons.home_outlined), label: strings['navHome']),
+                  NavigationDestination(icon: const Icon(Icons.receipt_long), label: strings['navExpenses']),
+                  NavigationDestination(icon: const Icon(Icons.add_circle_outline), label: strings['navEntry']),
+                  NavigationDestination(icon: const Icon(Icons.bar_chart), label: strings['navStats']),
+                  NavigationDestination(icon: const Icon(Icons.settings_outlined), label: strings['navSettings']),
                 ],
               ),
             ],
@@ -492,8 +529,10 @@ class _HomePageState extends State<HomePage> {
   Widget _dashboard() => FutureBuilder<List<Map<String, dynamic>>>(
     key: ValueKey('dashboard-${mode.name}-$_refreshTick'),
     future: load(),
-    builder: (context, s) {
-      final rows = s.data ?? [];
+    builder: (context, snap) {
+      final strings = AppStrings.of(context);
+      final lang = strings.language;
+      final rows = snap.data ?? [];
       final month = DateFormat('yyyy-MM').format(DateTime.now());
       final current = rows.where((r) => (r['used_on'] as String).startsWith(month)).toList();
       final total = current.fold<int>(0, (a, r) => a + ((r['amount'] as num?)?.toInt() ?? 0));
@@ -502,20 +541,29 @@ class _HomePageState extends State<HomePage> {
         child: ListView(
           padding: const EdgeInsets.all(20),
           children: [
-            Text('이번 달 ${mode.label} 지출', style: Theme.of(context).textTheme.titleMedium),
+            Text(
+              strings.tr('dashboardThisMonthExpense', {'mode': mode.label(strings)}),
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
             Text('₩${money.format(total)}', style: Theme.of(context).textTheme.headlineLarge),
             const SizedBox(height: 16),
             Row(
               children: [
-                Expanded(child: _stat('이번 달 건수', '${current.length}건', Icons.receipt)),
+                Expanded(
+                  child: _stat(
+                    strings['dashboardThisMonthCount'],
+                    strings.tr('countUnit', {'n': current.length}),
+                    Icons.receipt,
+                  ),
+                ),
               ],
             ),
             const SizedBox(height: 24),
-            const Text('최근 지출', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-            if (s.hasData && rows.isEmpty)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 8),
-                child: Text('아직 저장된 지출이 없습니다.'),
+            Text(strings['dashboardRecent'], style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            if (snap.hasData && rows.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Text(strings['dashboardEmpty']),
               ),
             // 최근 지출은 이번 달에 저장된 것뿐 아니라 날짜와 상관없이 최근 5건을 보여 준다.
             ...rows.take(5).map(
@@ -523,14 +571,20 @@ class _HomePageState extends State<HomePage> {
                 contentPadding: EdgeInsets.zero,
                 onTap: () => _openDetail(r),
                 leading: Icon(mode == AppMode.company ? Icons.business : Icons.person),
-                title: Text(purposeDisplayText(r['purpose']?.toString())),
-                subtitle: Text('${r['used_on']} · ${categoryDisplayLabel(r['category']?.toString(), r['purpose']?.toString())}'),
+                title: Text(itemDisplayText(r['purpose']?.toString(), lang)),
+                subtitle: Text(
+                  '${r['used_on']} · ${categoryDisplayLabel(r['category']?.toString(), r['purpose']?.toString(), lang)}',
+                ),
                 trailing: ExpenseTrailing(amount: (r['amount'] as num?)?.toInt() ?? 0),
               ),
             ),
-            if (s.hasError)
+            if (snap.hasError)
               _ErrorView(
-                message: _localizeGeneralError(s.error, fallback: '지출 내역을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.'),
+                message: _localizeGeneralError(
+                  snap.error,
+                  fallback: strings['loadExpensesFailed'],
+                  language: lang,
+                ),
                 onRetry: _refreshAll,
               ),
           ],
@@ -579,11 +633,10 @@ class ReceiptEntryPage extends StatefulWidget {
 
 /// 일괄 판독 진행 문구에 쓰는 판독 종류.
 enum _BatchScanKind {
-  fast('빠른 판독'),
-  ai('AI 정밀 판독');
+  fast,
+  ai;
 
-  const _BatchScanKind(this.label);
-  final String label;
+  String label(AppStrings s) => s[this == _BatchScanKind.fast ? 'scanKindFast' : 'scanKindAi'];
 }
 
 class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
@@ -592,7 +645,6 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
   final amount = TextEditingController();
   final merchant = TextEditingController();
   final purpose = TextEditingController();
-  final directCategory = TextEditingController();
   final place = TextEditingController();
   final memo = TextEditingController();
   File? image;
@@ -625,7 +677,6 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
     amount.dispose();
     merchant.dispose();
     purpose.dispose();
-    directCategory.dispose();
     place.dispose();
     memo.dispose();
     for (final item in _batch) {
@@ -669,9 +720,13 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
         limit: maxBatchReceipts,
       );
     } catch (e) {
-      debugPrint('사진 여러 장 선택 오류: $e');
+      debugPrint('Multi-photo pick error: $e');
       if (mounted) {
-        _showSnack(context, _localizeGeneralError(e, fallback: '사진을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.'));
+        final s = AppStrings.of(context);
+        _showSnack(
+          context,
+          _localizeGeneralError(e, fallback: s['photoLoadFailed'], language: s.language),
+        );
       }
       return const <XFile>[];
     }
@@ -681,7 +736,7 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
   Future<void> _applyPickedFiles(List<XFile> picked, {bool ai = false}) async {
     if (picked.isEmpty || !mounted) return;
     final limited = limitReceiptImages(picked);
-    if (limited.length < picked.length) _showSnack(context, batchLimitNotice);
+    if (limited.length < picked.length) _showSnack(context, AppStrings.of(context)['batchLimitNotice']);
     if (limited.length > 1) {
       _startBatch(limited);
       if (ai) {
@@ -719,15 +774,15 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
               maxHeight: 1600,
             );
     } catch (e) {
-      debugPrint('사진 선택 오류: $e');
+      debugPrint('Photo pick error: $e');
       if (mounted) {
+        final s = AppStrings.of(context);
         _showSnack(
           context,
           _localizeGeneralError(
             e,
-            fallback: source == ImageSource.camera
-                ? '카메라를 열지 못했습니다. 잠시 후 다시 시도해 주세요.'
-                : '사진을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.',
+            fallback: source == ImageSource.camera ? s['cameraOpenFailed'] : s['photoLoadFailed'],
+            language: s.language,
           ),
         );
       }
@@ -745,6 +800,7 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
 
   /// 사진이 아직 없을 때 판독 버튼을 누르면 영수증 촬영 / 사진 불러오기 중 하나를 고르는 하단 시트를 띄운다.
   Future<ImageSource?> _pickImageSourceFromSheet() {
+    final s = AppStrings.of(context);
     return showModalBottomSheet<ImageSource>(
       context: context,
       showDragHandle: true,
@@ -752,22 +808,22 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Padding(
-              padding: EdgeInsets.fromLTRB(20, 4, 20, 8),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
               child: Align(
                 alignment: Alignment.centerLeft,
-                child: Text('영수증 사진 가져오기', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                child: Text(s['photoSheetTitle'], style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
               ),
             ),
             ListTile(
               leading: const Icon(Icons.camera_alt),
-              title: const Text('영수증 촬영'),
+              title: Text(s['takePhoto']),
               onTap: () => Navigator.of(sheetContext).pop(ImageSource.camera),
             ),
             ListTile(
               leading: const Icon(Icons.photo),
-              title: const Text('사진 불러오기'),
-              subtitle: const Text('한 번에 1~5장까지 선택할 수 있습니다'),
+              title: Text(s['loadPhotos']),
+              subtitle: Text(s['loadPhotosSubtitle']),
               onTap: () => Navigator.of(sheetContext).pop(ImageSource.gallery),
             ),
             const SizedBox(height: 8),
@@ -800,6 +856,7 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
   void _openFullScreenImage() {
     final file = image;
     if (file == null) return;
+    final s = AppStrings.of(context);
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         fullscreenDialog: true,
@@ -807,8 +864,8 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
           image: Image.file(
             file,
             fit: BoxFit.contain,
-            errorBuilder: (context, error, stackTrace) => const Center(
-              child: Text('사진을 표시하지 못했습니다.', style: TextStyle(color: Colors.white)),
+            errorBuilder: (context, error, stackTrace) => Center(
+              child: Text(s['photoDisplayFailed'], style: const TextStyle(color: Colors.white)),
             ),
           ),
         ),
@@ -818,6 +875,7 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
 
   /// 일괄 등록 카드의 썸네일을 탭하면 같은 전체 화면 뷰어를 연다.
   void _openBatchImage(BatchReceiptItem item) {
+    final s = AppStrings.of(context);
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         fullscreenDialog: true,
@@ -825,8 +883,8 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
           image: Image.file(
             item.file,
             fit: BoxFit.contain,
-            errorBuilder: (context, error, stackTrace) => const Center(
-              child: Text('사진을 표시하지 못했습니다.', style: TextStyle(color: Colors.white)),
+            errorBuilder: (context, error, stackTrace) => Center(
+              child: Text(s['photoDisplayFailed'], style: const TextStyle(color: Colors.white)),
             ),
           ),
         ),
@@ -854,6 +912,7 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
   Future<void> _runFastScan() async {
     final file = image;
     if (file == null || _anyBusy) return;
+    final s = AppStrings.of(context);
     setState(() {
       busy = true;
       scanned = false;
@@ -864,28 +923,27 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
       recognizer = TextRecognizer(script: TextRecognitionScript.korean);
       final recognizedText = await _recognizeWith(recognizer, file);
       if (!mounted) return;
-      directCategory.clear();
-      _parse(recognizedText);
+      _parse(recognizedText, s.language);
       setState(() {
         ocrText = recognizedText;
         scanned = true;
       });
       if (recognizedText.trim().isEmpty) {
-        _showSnack(context, '영수증에서 글자를 찾지 못했습니다. 내용을 직접 입력해 주세요.');
+        _showSnack(context, s['noTextFound']);
       }
     } catch (e) {
-      debugPrint('영수증 글자 인식 오류: $e');
+      debugPrint('Receipt OCR error: $e');
       if (mounted) {
         _showSnack(
           context,
-          _localizeGeneralError(e, fallback: '영수증 글자를 읽지 못했습니다. 사진을 다시 찍거나 직접 입력해 주세요.'),
+          _localizeGeneralError(e, fallback: s['ocrFailed'], language: s.language),
         );
       }
     } finally {
       try {
         await recognizer?.close();
       } catch (e) {
-        debugPrint('영수증 글자 인식 정리 오류: $e');
+        debugPrint('Receipt OCR close error: $e');
       }
       if (mounted) setState(() => busy = false);
     }
@@ -898,27 +956,28 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
   }
 
   /// AI 정밀 판독 확인 창에 보여 줄 내용. 1장이면 간단하게 안내한다.
-  static String aiScanDialogMessage(int count) {
-    if (count <= 1) return '짧은 광고를 끝까지 보면 선택한 1장을 AI가 정밀 판독합니다.';
-    return '짧은 광고를 끝까지 보면 선택한 $count장(최대 $maxBatchReceipts장)을 AI가 정밀 판독합니다.';
+  static String aiScanDialogMessage(int count, AppStrings s) {
+    if (count <= 1) return s['aiDialogMessageOne'];
+    return s.tr('aiDialogMessageMany', {'n': count, 'max': maxBatchReceipts});
   }
 
   /// AI 정밀 판독 확인 창을 띄우고, 확인하면 보상형 광고를 틀어 준다.
   /// 광고를 끝까지 시청하면 true를 돌려준다(취소·중간 닫기·불러오기 실패는 false).
   Future<bool> _confirmAiScanWithAd(int count) async {
     if (_aiPrompting) return false;
+    final s = AppStrings.of(context);
     setState(() => _aiPrompting = true);
     try {
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (dialogContext) => AlertDialog(
-          title: const Text('AI 정밀 판독'),
-          content: Text(aiScanDialogMessage(count)),
+          title: Text(s['aiDialogTitle']),
+          content: Text(aiScanDialogMessage(count, s)),
           actions: [
-            TextButton(onPressed: () => Navigator.of(dialogContext).pop(false), child: const Text('취소')),
+            TextButton(onPressed: () => Navigator.of(dialogContext).pop(false), child: Text(s['cancel'])),
             FilledButton(
               onPressed: () => Navigator.of(dialogContext).pop(true),
-              child: const Text('광고 보고 판독하기'),
+              child: Text(s['watchAdAndScan']),
             ),
           ],
         ),
@@ -928,13 +987,10 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
       if (!mounted) return false;
       if (adResult == RewardedAdResult.rewarded) return true;
       if (adResult == RewardedAdResult.dismissed) {
-        _showSnack(context, '광고를 끝까지 시청해야 AI 정밀 판독이 진행됩니다.');
+        _showSnack(context, s['adNotCompleted']);
         return false;
       }
-      _showSnack(
-        context,
-        '광고를 불러오지 못해 지금 AI 정밀 판독을 할 수 없습니다. 잠시 후 다시 시도하거나 무료 빠른 판독을 이용해 주세요.',
-      );
+      _showSnack(context, s['adUnavailable']);
       return false;
     } finally {
       if (mounted) setState(() => _aiPrompting = false);
@@ -943,31 +999,36 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
 
   /// AI 정밀 판독: 확인 창에서 광고를 끝까지 보면 선택한 1장을 바로 Gemini로 판독한다.
   /// 압축한 영수증 사진을 Gemini 정밀 판독 Edge Function으로 보내
-  /// 사용 월/일·금액·상호명·지출 종류·직접 분류·사용 용도를 자동으로 채운다.
+  /// 사용 월/일·금액·상호명·지출 종류·품목을 자동으로 채운다.
   Future<void> runAiScan() async {
     final file = image;
     if (file == null) {
-      _showSnack(context, '먼저 영수증 사진을 촬영하거나 불러와 주세요.');
+      _showSnack(context, AppStrings.of(context)['pickPhotoFirst']);
       return;
     }
     if (_anyBusy) return;
+    final s = AppStrings.of(context);
     final proceed = await _confirmAiScanWithAd(1);
     if (!proceed || !mounted) return;
     setState(() => aiBusy = true);
     try {
-      final result = await ReceiptAiService.analyzeFile(file, invoke: _invokeAnalyzeReceipt);
+      final result = await ReceiptAiService.analyzeFile(
+        file,
+        invoke: _invokeAnalyzeReceipt,
+        language: s.language,
+      );
       if (!mounted) return;
       setState(() {
-        _applyAiResult(result);
+        _applyAiResult(result, s.language);
         aiFilled = true;
       });
-      _showSnack(context, 'AI 정밀 판독 결과를 채웠습니다. 저장 전에 내용을 확인해 주세요.');
+      _showSnack(context, s['aiFilled']);
     } on ReceiptAiException catch (e) {
       if (mounted) _showSnack(context, e.message);
     } catch (e) {
-      debugPrint('AI 정밀 판독 오류: $e');
+      debugPrint('AI scan error: $e');
       if (mounted) {
-        _showSnack(context, _localizeGeneralError(e, fallback: 'AI 정밀 판독에 실패했습니다. 잠시 후 다시 시도해 주세요.'));
+        _showSnack(context, _localizeGeneralError(e, fallback: s['aiFailed'], language: s.language));
       }
     } finally {
       if (mounted) setState(() => aiBusy = false);
@@ -975,7 +1036,7 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
   }
 
   /// AI 정밀 판독 결과를 입력칸에 반영한다. 판독하지 못한 값은 기존 입력을 유지한다.
-  void _applyAiResult(ReceiptAiResult result) {
+  void _applyAiResult(ReceiptAiResult result, AppLanguage language) {
     if (result.usedOn.isNotEmpty) usedOn.text = result.usedOn;
     if (result.amount > 0) amount.text = money.format(result.amount);
     if (result.merchantName.isNotEmpty) merchant.text = result.merchantName;
@@ -985,16 +1046,20 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
       purpose: result.purpose,
     );
     category = mapping.category;
-    directCategory.text = mapping.directCategory;
-    if (result.purpose.isNotEmpty) purpose.text = result.purpose;
+    if (result.purpose.isNotEmpty) {
+      purpose.text = formatItemDisplay(result.purpose, language);
+    }
   }
 
-  void _parse(String text) {
+  void _parse(String text, AppLanguage language) {
     final parsedDate = parseUsedOn(text);
     if (parsedDate != null) usedOn.text = parsedDate;
 
     final parsedAmount = parseAmount(text);
     amount.text = parsedAmount == null ? '' : money.format(parsedAmount);
+
+    final item = parseItem(text);
+    if (item != null) purpose.text = formatItemDisplay(item, language);
 
     category = suggestCategory(text);
     merchant.text = parseMerchant(text) ?? '';
@@ -1040,7 +1105,6 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
     amount.clear();
     merchant.clear();
     purpose.clear();
-    directCategory.clear();
     place.clear();
     memo.clear();
     category = 'other';
@@ -1076,7 +1140,7 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
     if (picked.isEmpty || !mounted) return;
     final room = maxBatchReceipts - _batch.length;
     if (room <= 0) {
-      _showSnack(context, '사진은 한 번에 최대 5장까지입니다. 먼저 사진을 하나 지워 주세요.');
+      _showSnack(context, AppStrings.of(context)['batchMaxPhotos']);
       return;
     }
     final limited = picked.take(room).toList(growable: false);
@@ -1087,7 +1151,7 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
       }
       _batchTotal = _batch.length;
     });
-    if (picked.length > room) _showSnack(context, batchLimitNotice);
+    if (picked.length > room) _showSnack(context, AppStrings.of(context)['batchLimitNotice']);
     await _runBatchFastScan(onlyPending: true);
   }
 
@@ -1098,6 +1162,7 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
   /// 일괄 빠른 판독: 광고 없음 · 횟수 차감 없음. 사진을 순서대로 온디바이스 판독한다.
   Future<void> _runBatchFastScan({bool onlyPending = false}) async {
     if (_anyBusy) return;
+    final s = AppStrings.of(context);
     final targets = _batchTargets(onlyPending: onlyPending);
     if (targets.isEmpty) return;
     setState(() {
@@ -1125,19 +1190,19 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
           setState(() {
             if (text.trim().isEmpty) {
               item.status = BatchReceiptStatus.failure;
-              item.message = '글자를 찾지 못했습니다. 내용을 직접 입력해 주세요.';
+              item.message = s['batchNoText'];
             } else {
-              item.applyOcr(text);
+              item.applyOcr(text, language: s.language);
               item.status = BatchReceiptStatus.success;
               item.message = null;
             }
           });
         } catch (e) {
-          debugPrint('일괄 빠른 판독 오류: $e');
+          debugPrint('Batch quick scan error: $e');
           if (!mounted) return;
           setState(() {
             item.status = BatchReceiptStatus.failure;
-            item.message = '글자를 읽지 못했습니다. 내용을 직접 입력해 주세요.';
+            item.message = s['batchOcrFailed'];
           });
         }
       }
@@ -1146,14 +1211,14 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
       if (failed > 0) {
         _showSnack(
           context,
-          '${targets.length - failed}장 판독 완료 · $failed장 실패. 실패한 사진은 직접 입력해 저장할 수 있습니다.',
+          s.tr('batchFastSummary', {'ok': targets.length - failed, 'failed': failed}),
         );
       }
     } finally {
       try {
         await recognizer?.close();
       } catch (e) {
-        debugPrint('영수증 글자 인식 정리 오류: $e');
+        debugPrint('Receipt OCR close error: $e');
       }
       if (mounted) {
         setState(() {
@@ -1167,6 +1232,7 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
   /// 일괄 AI 정밀 판독: 확인 창에서 광고를 끝까지 보면 현재 선택된 N장(최대 5장)을 순서대로 Gemini로 판독한다.
   Future<void> _runBatchAiScan() async {
     if (_anyBusy) return;
+    final s = AppStrings.of(context);
     final targets = _batchTargets(onlyPending: false);
     if (targets.isEmpty) return;
     final proceed = await _confirmAiScanWithAd(targets.length);
@@ -1191,10 +1257,14 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
           _batchProgress = i + 1;
         });
         try {
-          final result = await ReceiptAiService.analyzeFile(item.file, invoke: _invokeAnalyzeReceipt);
+          final result = await ReceiptAiService.analyzeFile(
+            item.file,
+            invoke: _invokeAnalyzeReceipt,
+            language: s.language,
+          );
           if (!mounted) return;
           setState(() {
-            item.applyAi(result);
+            item.applyAi(result, language: s.language);
             item.status = BatchReceiptStatus.success;
             item.message = null;
           });
@@ -1207,12 +1277,12 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
             item.message = e.message;
           });
         } catch (e) {
-          debugPrint('일괄 AI 정밀 판독 오류: $e');
+          debugPrint('Batch AI scan error: $e');
           failed++;
           if (!mounted) return;
           setState(() {
             item.status = BatchReceiptStatus.failure;
-            item.message = _localizeGeneralError(e, fallback: 'AI 정밀 판독에 실패했습니다. 잠시 후 다시 시도해 주세요.');
+            item.message = _localizeGeneralError(e, fallback: s['aiFailed'], language: s.language);
           });
         }
       }
@@ -1220,8 +1290,8 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
       _showSnack(
         context,
         failed == 0
-            ? 'AI 정밀 판독 완료 · $succeeded장을 판독했습니다.'
-            : 'AI 정밀 판독 $succeeded장 성공 · $failed장 실패(실패한 사진은 다시 시도할 수 있습니다).',
+            ? s.tr('batchAiComplete', {'n': succeeded})
+            : s.tr('batchAiMixed', {'ok': succeeded, 'failed': failed}),
       );
     } finally {
       if (mounted) {
@@ -1239,16 +1309,21 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
   Future<String?> _ensureUser() async {
     final userId = await ReceiptSaveService.ensureUserId();
     if (userId == null && mounted) {
-      _showSnack(context, '기기 자동 연결이 되어 있지 않아 저장할 수 없습니다. 잠시 후 다시 시도해 주세요.');
+      _showSnack(context, AppStrings.of(context)['userNotConnected']);
     }
     return userId;
   }
 
   Future<void> save() async {
     if (busy) return;
+    final s = AppStrings.of(context);
     final usedOnText = usedOn.text.trim();
-    // 사용 월/일과 금액만 필수이고, 사용 용도·사용 장소는 비워 둔 채로 저장해도 된다.
-    final problem = validateExpenseFields(usedOn: usedOnText, amount: amountValue);
+    // 사용 월/일과 금액만 필수이고, 품목·사용 장소는 비워 둔 채로 저장해도 된다.
+    final problem = validateExpenseFields(
+      usedOn: usedOnText,
+      amount: amountValue,
+      language: s.language,
+    );
     if (problem != null) {
       _showSnack(context, problem);
       return;
@@ -1266,10 +1341,7 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
           amount: amountToSave,
           merchantName: merchant.text.trim(),
           category: category,
-          purpose: buildStoredPurpose(
-            purpose.text.trim(),
-            directCategory: category == 'other' ? directCategory.text.trim() : '',
-          ),
+          purpose: buildStoredPurpose(purpose.text.trim()),
           ocrText: ocrText,
           ocrStatus: aiFilled ? 'ai_gemini' : (scanned ? 'local_ocr' : 'manual'),
           categorySource: aiFilled ? 'ai_gemini' : (scanned ? 'ocr_rule_suggestion' : 'manual'),
@@ -1277,17 +1349,20 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
           memo: memo.text.trim(),
           image: image,
         ),
+        language: s.language,
       );
       if (!mounted) return;
-      final outOfMonthHint = _isOutsideCurrentMonth(usedOnText) ? ' 저장한 날짜가 이번 달이 아니므로 $_outOfMonthSaveHint' : '';
-      _showSnack(context, '영수증과 지출 정보가 저장되었습니다.$outOfMonthHint');
+      final outOfMonthHint = _isOutsideCurrentMonth(usedOnText) ? s['savedOutOfMonthSuffix'] : '';
+      _showSnack(context, '${s['savedReceipt']}$outOfMonthHint');
       setState(_resetSingleForm);
       widget.onChanged?.call();
     } on ReceiptSaveException catch (e) {
       if (mounted) _showSnack(context, e.message);
     } catch (e) {
-      debugPrint('저장 오류: $e');
-      if (mounted) _showSnack(context, _localizeGeneralError(e, fallback: '저장에 실패했습니다. 잠시 후 다시 시도해 주세요.'));
+      debugPrint('Save error: $e');
+      if (mounted) {
+        _showSnack(context, _localizeGeneralError(e, fallback: s['saveFailed'], language: s.language));
+      }
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -1296,10 +1371,13 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
   /// N장 전체 저장: 카드마다 Storage 업로드 + receipts insert + expenses insert를 순서대로 처리한다.
   Future<void> _saveBatch() async {
     if (_anyBusy) return;
+    final s = AppStrings.of(context);
     final problems = <String>[];
     for (final item in _batch) {
-      final problem = item.validate();
-      if (problem != null) problems.add('${item.number}번 사진: $problem');
+      final problem = item.validate(language: s.language);
+      if (problem != null) {
+        problems.add(s.tr('photoNumberReason', {'n': item.number, 'reason': problem}));
+      }
     }
     if (problems.isNotEmpty) {
       _showSnack(context, problems.join('\n'));
@@ -1329,18 +1407,19 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
               memo: item.memo.text.trim(),
               image: item.file,
             ),
+            language: s.language,
           );
           savedItems.add(item);
         } catch (e) {
-          debugPrint('일괄 저장 오류: $e');
-          failedNumbers.add('${item.number}번');
+          debugPrint('Batch save error: $e');
+          failedNumbers.add(s.tr('photoNumberShort', {'n': item.number}));
         }
       }
       final outOfMonth = savedItems.any((item) => _isOutsideCurrentMonth(item.usedOn.text));
-      final outOfMonthHint = outOfMonth ? ' 저장한 날짜가 이번 달이 아닌 내역은 $_outOfMonthSaveHint' : '';
+      final outOfMonthHint = outOfMonth ? s['batchSavedOutOfMonthSuffix'] : '';
       if (!mounted) return;
       if (failedNumbers.isEmpty) {
-        _showSnack(context, '${savedItems.length}건의 지출 내역을 저장했습니다.$outOfMonthHint');
+        _showSnack(context, '${s.tr('batchSaved', {'n': savedItems.length})}$outOfMonthHint');
         setState(_clearBatchItems);
         widget.onChanged?.call();
         return;
@@ -1362,11 +1441,17 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
       }
       _showSnack(
         context,
-        '${savedItems.length}건을 저장했습니다. ${failedNumbers.join(', ')} 사진은 저장하지 못했습니다. 내용을 확인하고 다시 저장해 주세요.$outOfMonthHint',
+        s.tr('batchPartialSaved', {
+              'saved': savedItems.length,
+              'failed': failedNumbers.join(', '),
+            }) +
+            outOfMonthHint,
       );
     } catch (e) {
-      debugPrint('일괄 저장 오류: $e');
-      if (mounted) _showSnack(context, _localizeGeneralError(e, fallback: '저장에 실패했습니다. 잠시 후 다시 시도해 주세요.'));
+      debugPrint('Batch save error: $e');
+      if (mounted) {
+        _showSnack(context, _localizeGeneralError(e, fallback: s['saveFailed'], language: s.language));
+      }
     } finally {
       if (mounted) setState(() => _batchSaving = false);
     }
@@ -1377,178 +1462,190 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
   @override
   Widget build(BuildContext context) => _isBatchMode ? _buildBatchView(context) : _buildSingleView(context);
 
-  Widget _buildSingleView(BuildContext context) => ListView(
-    padding: const EdgeInsets.all(20),
-    children: [
-      Text('${widget.mode.label} 지출 등록', style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
-      const SizedBox(height: 12),
-      Row(
-        children: [
-          Expanded(
-            child: OutlinedButton.icon(
-              onPressed: (busy || aiBusy) ? null : () => choose(ImageSource.camera),
-              icon: const Icon(Icons.camera_alt),
-              label: const Text('영수증 촬영'),
-            ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: OutlinedButton.icon(
-              onPressed: (busy || aiBusy) ? null : () => choose(ImageSource.gallery),
-              icon: const Icon(Icons.photo),
-              label: const Text('사진 불러오기'),
-            ),
-          ),
-        ],
-      ),
-      const SizedBox(height: 6),
-      const Text(
-        '사진 불러오기는 한 번에 1~5장까지 고를 수 있습니다. 2장 이상이면 일괄 등록으로 바뀝니다.',
-        style: TextStyle(fontSize: 12, color: Colors.grey),
-      ),
-      if (image != null)
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 12),
-          child: GestureDetector(
-            onTap: _openFullScreenImage,
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(12),
-              child: Stack(
-                alignment: Alignment.bottomRight,
-                children: [
-                  SizedBox(
-                    width: double.infinity,
-                    child: Image.file(
-                      image!,
-                      height: 150,
-                      fit: BoxFit.cover,
-                      errorBuilder: (context, error, stackTrace) => const SizedBox(
-                        height: 150,
-                        child: Center(child: Text('사진을 표시하지 못했습니다.')),
-                      ),
-                    ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.all(8),
-                    child: fullScreenHintBadge(),
-                  ),
-                ],
+  Widget _buildSingleView(BuildContext context) {
+    final s = AppStrings.of(context);
+    return ListView(
+      padding: const EdgeInsets.all(20),
+      children: [
+        Text(
+          s.tr('entryTitle', {'mode': widget.mode.label(s)}),
+          style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+        ),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: (busy || aiBusy) ? null : () => choose(ImageSource.camera),
+                icon: const Icon(Icons.camera_alt),
+                label: Text(s['takePhoto']),
               ),
             ),
-          ),
-        )
-      else
-        const SizedBox(height: 12),
-      // 사진 미리보기 바로 아래(사진이 없으면 촬영/불러오기 버튼 바로 아래)에
-      // 무료 빠른 판독 / AI 정밀 판독 버튼을 항상 나란히 둔다.
-      ReceiptScanButtons(
-        busy: busy,
-        aiBusy: aiBusy,
-        onFastScan: (busy || aiBusy)
-            ? null
-            : (image == null ? () => _chooseSourceAndScan(ai: false) : _runFastScan),
-        onAiScan: (busy || aiBusy)
-            ? null
-            : (image == null ? () => _chooseSourceAndScan(ai: true) : runAiScan),
-      ),
-      const SizedBox(height: 8),
-      if (busy || aiBusy) const LinearProgressIndicator(),
-      if (aiFilled)
-        const Text('AI 정밀 판독 완료 · 저장 전 내용을 확인하고 수정하세요.', style: TextStyle(color: Colors.green))
-      else if (scanned)
-        const Text('빠른 판독 완료 · 저장 전 내용을 확인하고 수정하세요.', style: TextStyle(color: Colors.green)),
-      _field('사용 월 / 일 (AI 판독 · 수정 가능)', usedOn, hint: '예: 2026-12-18'),
-      _field('금액 (AI 판독 · 수정 가능)', amount, numeric: true),
-      _field('영수증 상호명 (AI 판독)', merchant),
-      const SizedBox(height: 8),
-      DropdownButtonFormField<String>(
-        // 자동 판독 종류가 바뀌면 키가 바뀌어 새 추천값이 화면에 바로 반영된다.
-        key: ValueKey('category-$category'),
-        initialValue: category,
-        decoration: const InputDecoration(labelText: '지출 종류 (AI 판독 · 수정 가능)', border: OutlineInputBorder()),
-        items: _categoryMenuItems,
-        onChanged: (v) => setState(() => category = v ?? 'other'),
-      ),
-      if (category == 'other') _field('기타 지출 종류 (직접 입력)', directCategory, hint: '예: 세탁, 약국, 통신비'),
-      _field('사용 용도 (직접 입력)', purpose, hint: '선택 입력 · 예: 점심 식사, 현장 소모품 구입'),
-      if (expenseType == 'company') ...[
-        _field('사용 장소 (직접 입력)', place, hint: '선택 입력 · 예: OO공장 전기실 / OO거래처'),
-        _field('비고 (직접 입력)', memo, hint: '선택 입력'),
-      ],
-      const SizedBox(height: 16),
-      FilledButton.icon(
-        onPressed: (busy || aiBusy) ? null : save,
-        icon: const Icon(Icons.cloud_upload),
-        label: Text(busy ? '저장 중...' : '확인하고 클라우드 저장'),
-      ),
-      const SizedBox(height: 8),
-      const Text('지출 종류는 영수증 문구를 바탕으로 한 1차 판독입니다. 최종 분류는 저장 전에 직접 확인할 수 있습니다.', style: TextStyle(fontSize: 12, color: Colors.grey)),
-    ],
-  );
-
-  Widget _buildBatchView(BuildContext context) => ListView(
-    padding: const EdgeInsets.all(20),
-    children: [
-      Text('${widget.mode.label} 지출 일괄 등록', style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
-      const SizedBox(height: 4),
-      Row(
-        children: [
-          Expanded(
-            child: Text(
-              '총 ${_batch.length}장 선택됨',
-              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+            const SizedBox(width: 8),
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: (busy || aiBusy) ? null : () => choose(ImageSource.gallery),
+                icon: const Icon(Icons.photo),
+                label: Text(s['loadPhotos']),
+              ),
             ),
-          ),
-          TextButton.icon(
-            onPressed: _anyBusy ? null : _appendMoreImages,
-            icon: const Icon(Icons.add_photo_alternate_outlined, size: 18),
-            label: const Text('사진 추가'),
-          ),
-          TextButton.icon(
-            onPressed: _anyBusy ? null : _resetBatch,
-            icon: const Icon(Icons.close, size: 18),
-            label: const Text('취소'),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Text(
+          s['batchHint'],
+          style: const TextStyle(fontSize: 12, color: Colors.grey),
+        ),
+        if (image != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: GestureDetector(
+              onTap: _openFullScreenImage,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: Stack(
+                  alignment: Alignment.bottomRight,
+                  children: [
+                    SizedBox(
+                      width: double.infinity,
+                      child: Image.file(
+                        image!,
+                        height: 150,
+                        fit: BoxFit.cover,
+                        errorBuilder: (context, error, stackTrace) => SizedBox(
+                          height: 150,
+                          child: Center(child: Text(s['photoDisplayFailed'])),
+                        ),
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.all(8),
+                      child: fullScreenHintBadge(context),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          )
+        else
+          const SizedBox(height: 12),
+        // 사진 미리보기 바로 아래(사진이 없으면 촬영/불러오기 버튼 바로 아래)에
+        // 무료 빠른 판독 / AI 정밀 판독 버튼을 항상 나란히 둔다.
+        ReceiptScanButtons(
+          busy: busy,
+          aiBusy: aiBusy,
+          onFastScan: (busy || aiBusy)
+              ? null
+              : (image == null ? () => _chooseSourceAndScan(ai: false) : _runFastScan),
+          onAiScan: (busy || aiBusy)
+              ? null
+              : (image == null ? () => _chooseSourceAndScan(ai: true) : runAiScan),
+        ),
+        const SizedBox(height: 8),
+        if (busy || aiBusy) const LinearProgressIndicator(),
+        if (aiFilled)
+          Text(s['aiScanCompleteCheck'], style: const TextStyle(color: Colors.green))
+        else if (scanned)
+          Text(s['fastScanCompleteCheck'], style: const TextStyle(color: Colors.green)),
+        _field(s['fieldUsedOnEntry'], usedOn, hint: s['hintDate']),
+        _field(s['fieldAmountEntry'], amount, numeric: true),
+        _field(s['fieldMerchantEntry'], merchant),
+        const SizedBox(height: 8),
+        _categoryField(
+          s['fieldCategoryEntry'],
+          category,
+          (value) => setState(() => category = value),
+        ),
+        _field(s['fieldItemEntry'], purpose, hint: s['hintItem']),
+        if (expenseType == 'company') ...[
+          _field(s['fieldPlaceEntry'], place, hint: s['hintPlace']),
+          _field(s['fieldMemoEntry'], memo, hint: s['hintMemo']),
+        ],
+        const SizedBox(height: 16),
+        FilledButton.icon(
+          onPressed: (busy || aiBusy) ? null : save,
+          icon: const Icon(Icons.cloud_upload),
+          label: Text(busy ? s['saving'] : s['saveToCloud']),
+        ),
+        const SizedBox(height: 8),
+        Text(s['categoryFootnote'], style: const TextStyle(fontSize: 12, color: Colors.grey)),
+      ],
+    );
+  }
+
+  Widget _buildBatchView(BuildContext context) {
+    final s = AppStrings.of(context);
+    return ListView(
+      padding: const EdgeInsets.all(20),
+      children: [
+        Text(
+          s.tr('batchTitle', {'mode': widget.mode.label(s)}),
+          style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+        ),
+        const SizedBox(height: 4),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                s.tr('batchSelected', {'n': _batch.length}),
+                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+              ),
+            ),
+            TextButton.icon(
+              onPressed: _anyBusy ? null : _appendMoreImages,
+              icon: const Icon(Icons.add_photo_alternate_outlined, size: 18),
+              label: Text(s['addPhotos']),
+            ),
+            TextButton.icon(
+              onPressed: _anyBusy ? null : _resetBatch,
+              icon: const Icon(Icons.close, size: 18),
+              label: Text(s['cancel']),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        ReceiptScanButtons(
+          busy: _batchBusy && _batchKind == _BatchScanKind.fast,
+          aiBusy: _batchBusy && _batchKind == _BatchScanKind.ai,
+          onFastScan: _anyBusy ? null : () => _runBatchFastScan(),
+          onAiScan: _anyBusy ? null : _runBatchAiScan,
+        ),
+        if (_batchBusy) ...[
+          const SizedBox(height: 10),
+          LinearProgressIndicator(value: _batchTotal > 0 ? _batchProgress / _batchTotal : null),
+          const SizedBox(height: 4),
+          Text(
+            s.tr('scanProgress', {
+              'kind': (_batchKind ?? _BatchScanKind.fast).label(s),
+              'i': _batchProgress,
+              'total': _batchTotal,
+            }),
           ),
         ],
-      ),
-      const SizedBox(height: 8),
-      ReceiptScanButtons(
-        busy: _batchBusy && _batchKind == _BatchScanKind.fast,
-        aiBusy: _batchBusy && _batchKind == _BatchScanKind.ai,
-        onFastScan: _anyBusy ? null : () => _runBatchFastScan(),
-        onAiScan: _anyBusy ? null : _runBatchAiScan,
-      ),
-      if (_batchBusy) ...[
-        const SizedBox(height: 10),
-        LinearProgressIndicator(value: _batchTotal > 0 ? _batchProgress / _batchTotal : null),
-        const SizedBox(height: 4),
-        Text('${_batchKind?.label ?? '판독'} 중... ($_batchProgress / $_batchTotal)'),
+        if (_batchSaving) ...[
+          const SizedBox(height: 10),
+          const LinearProgressIndicator(),
+          const SizedBox(height: 4),
+          Text(s['saving']),
+        ],
+        for (final item in _batch) ...[
+          const SizedBox(height: 12),
+          _batchCard(item),
+        ],
+        const SizedBox(height: 16),
+        FilledButton.icon(
+          onPressed: _anyBusy ? null : _saveBatch,
+          icon: const Icon(Icons.cloud_upload),
+          label: Text(_batchSaving ? s['saving'] : s.tr('batchSaveAll', {'n': _batch.length})),
+        ),
+        const SizedBox(height: 8),
+        Text(s['batchFootnote'], style: const TextStyle(fontSize: 12, color: Colors.grey)),
       ],
-      if (_batchSaving) ...[
-        const SizedBox(height: 10),
-        const LinearProgressIndicator(),
-        const SizedBox(height: 4),
-        const Text('저장 중...'),
-      ],
-      for (final item in _batch) ...[
-        const SizedBox(height: 12),
-        _batchCard(item),
-      ],
-      const SizedBox(height: 16),
-      FilledButton.icon(
-        onPressed: _anyBusy ? null : _saveBatch,
-        icon: const Icon(Icons.cloud_upload),
-        label: Text(_batchSaving ? '저장 중...' : '${_batch.length}건 전체 저장'),
-      ),
-      const SizedBox(height: 8),
-      const Text(
-        '빠른 판독은 무료이고, AI 정밀 판독은 짧은 광고를 끝까지 본 뒤 선택한 사진 전체(최대 5장)를 정밀 판독합니다.',
-        style: TextStyle(fontSize: 12, color: Colors.grey),
-      ),
-    ],
-  );
+    );
+  }
 
   Widget _batchCard(BatchReceiptItem item) {
+    final s = AppStrings.of(context);
     final statusColor = switch (item.status) {
       BatchReceiptStatus.pending => Colors.grey,
       BatchReceiptStatus.scanning => Colors.blue,
@@ -1604,7 +1701,7 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        '${item.number}번 사진',
+                        s.tr('photoNumber', {'n': item.number}),
                         style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
                       ),
                       const SizedBox(height: 6),
@@ -1615,7 +1712,7 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
                           borderRadius: BorderRadius.circular(10),
                         ),
                         child: Text(
-                          item.status.label,
+                          item.status.label(s.language),
                           style: TextStyle(fontSize: 12, color: statusColor, fontWeight: FontWeight.bold),
                         ),
                       ),
@@ -1627,38 +1724,52 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
                   ),
                 ),
                 IconButton(
-                  tooltip: '이 사진 빼기',
+                  tooltip: s['removePhotoTooltip'],
                   onPressed: _anyBusy ? null : () => _removeBatchItem(item),
                   icon: const Icon(Icons.close),
                 ),
               ],
             ),
-            _batchField('사용 월 / 일', item.usedOn, hint: '예: 2026-12-18'),
-            _batchField('금액', item.amount, numeric: true),
-            _batchField('영수증 상호명', item.merchant),
+            _batchField(s['fieldUsedOn'], item.usedOn, hint: s['hintDate']),
+            _batchField(s['fieldAmount'], item.amount, numeric: true),
+            _batchField(s['fieldMerchant'], item.merchant),
             Padding(
               padding: const EdgeInsets.only(top: 10),
-              child: DropdownButtonFormField<String>(
-                key: ValueKey('batch-category-${item.number}-${item.category}'),
-                initialValue: item.category,
-                isDense: true,
-                decoration: const InputDecoration(labelText: '지출 종류', border: OutlineInputBorder()),
-                items: _categoryMenuItems,
-                onChanged: _anyBusy ? null : (v) => setState(() => item.category = v ?? 'other'),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(s['fieldCategory'], style: Theme.of(context).textTheme.labelLarge),
+                  const SizedBox(height: 6),
+                  CategoryChips(
+                    selected: item.category,
+                    enabled: !(_batchBusy || _batchSaving),
+                    onSelected: (value) => setState(() => item.category = value),
+                  ),
+                ],
               ),
             ),
-            if (item.category == 'other')
-              _batchField('기타 지출 종류 (직접 입력)', item.directCategory, hint: '예: 세탁, 약국, 통신비'),
-            _batchField('사용 용도', item.purpose, hint: '선택 입력 · 예: 점심 식사, 현장 소모품 구입'),
+            _batchField(s['fieldItem'], item.purpose, hint: s['hintItem']),
             if (_isCompany) ...[
-              _batchField('사용 장소', item.place, hint: '선택 입력 · 예: OO공장 전기실 / OO거래처'),
-              _batchField('비고', item.memo, hint: '선택 입력'),
+              _batchField(s['fieldPlace'], item.place, hint: s['hintPlace']),
+              _batchField(s['fieldMemo'], item.memo, hint: s['hintMemo']),
             ],
           ],
         ),
       ),
     );
   }
+
+  Widget _categoryField(String label, String selected, ValueChanged<String> onSelected) => Padding(
+    padding: const EdgeInsets.only(top: 12),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(label, style: Theme.of(context).textTheme.labelLarge),
+        const SizedBox(height: 6),
+        CategoryChips(selected: selected, onSelected: onSelected),
+      ],
+    ),
+  );
 
   Widget _batchField(String label, TextEditingController controller, {bool numeric = false, String? hint}) => Padding(
     padding: const EdgeInsets.only(top: 10),
@@ -1680,6 +1791,39 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
   );
 }
 
+/// 고정 8개 지출 종류를 칩으로 나열해 하나만 고르게 한다(자유 입력 없음).
+class CategoryChips extends StatelessWidget {
+  const CategoryChips({
+    super.key,
+    required this.selected,
+    required this.onSelected,
+    this.enabled = true,
+  });
+
+  final String selected;
+  final ValueChanged<String>? onSelected;
+  final bool enabled;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = AppStrings.of(context);
+    final current = normalizeExpenseCategoryKey(selected);
+    return Wrap(
+      spacing: 8,
+      runSpacing: 4,
+      children: [
+        for (final key in expenseCategoryKeys)
+          ChoiceChip(
+            key: ValueKey('category-chip-$key'),
+            label: Text(categoryLabel(key, s.language)),
+            selected: current == key,
+            onSelected: (enabled && onSelected != null) ? (_) => onSelected!(key) : null,
+          ),
+      ],
+    );
+  }
+}
+
 /// 영수증 사진 미리보기 아래(사진이 없으면 촬영/불러오기 버튼 바로 아래)에 나란히 표시되는 두 판독 버튼.
 /// 1) 빠른 판독 — 온디바이스 ML Kit 재판독 (무료 기본 스캐너)
 /// 2) AI 정밀 판독 — 짧은 광고를 끝까지 보면 선택한 1~5장을 Gemini로 정밀 판독
@@ -1699,6 +1843,7 @@ class ReceiptScanButtons extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final s = AppStrings.of(context);
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1711,18 +1856,18 @@ class ReceiptScanButtons extends StatelessWidget {
                 icon: busy
                     ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
                     : const Icon(Icons.bolt),
-                label: const Text(
-                  '빠른 판독',
+                label: Text(
+                  s['fastScanButton'],
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   textAlign: TextAlign.center,
                 ),
               ),
               const SizedBox(height: 4),
-              const Text(
-                '무료 기본 스캐너',
+              Text(
+                s['fastScanSubtitle'],
                 textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 11, color: Colors.grey),
+                style: const TextStyle(fontSize: 11, color: Colors.grey),
               ),
             ],
           ),
@@ -1737,18 +1882,18 @@ class ReceiptScanButtons extends StatelessWidget {
                 icon: aiBusy
                     ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
                     : const Icon(Icons.auto_awesome),
-                label: const Text(
-                  'AI 정밀 판독',
+                label: Text(
+                  s['aiScanButton'],
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   textAlign: TextAlign.center,
                 ),
               ),
               const SizedBox(height: 4),
-              const Text(
-                '광고 보고 최대 5장 판독',
+              Text(
+                s['aiScanSubtitle'],
                 textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 11, color: Colors.grey),
+                style: const TextStyle(fontSize: 11, color: Colors.grey),
               ),
             ],
           ),
@@ -1759,21 +1904,24 @@ class ReceiptScanButtons extends StatelessWidget {
 }
 
 /// 영수증 사진 미리보기 위에 올려 두는 작은 '전체 보기' 힌트 배지.
-Widget fullScreenHintBadge() => Container(
-  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-  decoration: BoxDecoration(
-    color: Colors.black54,
-    borderRadius: BorderRadius.circular(12),
-  ),
-  child: const Row(
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      Icon(Icons.zoom_in, size: 14, color: Colors.white),
-      SizedBox(width: 4),
-      Text('전체 보기', style: TextStyle(fontSize: 11, color: Colors.white)),
-    ],
-  ),
-);
+Widget fullScreenHintBadge(BuildContext context) {
+  final s = AppStrings.of(context);
+  return Container(
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+    decoration: BoxDecoration(
+      color: Colors.black54,
+      borderRadius: BorderRadius.circular(12),
+    ),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const Icon(Icons.zoom_in, size: 14, color: Colors.white),
+        const SizedBox(width: 4),
+        Text(s['fullScreenHint'], style: const TextStyle(fontSize: 11, color: Colors.white)),
+      ],
+    ),
+  );
+}
 
 /// 영수증 이미지를 검은 배경의 전체 화면에서 확대·축소(핀치 줌)해 볼 수 있는 뷰어.
 /// 우상단 X 버튼(또는 시스템 뒤로 가기)으로 닫는다.
@@ -1784,6 +1932,7 @@ class FullScreenImageViewer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final s = AppStrings.of(context);
     return Scaffold(
       backgroundColor: Colors.black,
       appBar: AppBar(
@@ -1791,10 +1940,10 @@ class FullScreenImageViewer extends StatelessWidget {
         foregroundColor: Colors.white,
         elevation: 0,
         automaticallyImplyLeading: false,
-        title: const Text('영수증 사진'),
+        title: Text(s['receiptPhotoTitle']),
         actions: [
           IconButton(
-            tooltip: '닫기',
+            tooltip: s['close'],
             icon: const Icon(Icons.close),
             onPressed: () => Navigator.of(context).maybePop(),
           ),
@@ -1818,17 +1967,20 @@ class ExpenseTrailing extends StatelessWidget {
   final int amount;
 
   @override
-  Widget build(BuildContext context) => Row(
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      Text('₩${money.format(amount)}'),
-      const SizedBox(width: 6),
-      Tooltip(
-        message: '눌러서 수정·삭제',
-        child: Icon(Icons.edit_outlined, size: 18, color: Theme.of(context).colorScheme.primary),
-      ),
-    ],
-  );
+  Widget build(BuildContext context) {
+    final s = AppStrings.of(context);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text('₩${money.format(amount)}'),
+        const SizedBox(width: 6),
+        Tooltip(
+          message: s['editDeleteTooltip'],
+          child: Icon(Icons.edit_outlined, size: 18, color: Theme.of(context).colorScheme.primary),
+        ),
+      ],
+    );
+  }
 }
 
 enum _ExpensePeriod { thisMonth, lastMonth, all, custom }
@@ -1891,9 +2043,9 @@ class _ExpensesPageState extends State<ExpensesPage> {
 
   String _dateText(DateTime date) => DateFormat('yyyy-MM-dd').format(date);
 
-  String get _periodText {
+  String _periodText(AppStrings s) {
     final range = _range;
-    if (range == null) return '전체';
+    if (range == null) return s['periodAll'];
     return '${_dateText(range.$1)} ~ ${_dateText(range.$2)}';
   }
 
@@ -1939,28 +2091,29 @@ class _ExpensesPageState extends State<ExpensesPage> {
 
   Future<void> _pickCustomRange() async {
     final now = DateTime.now();
+    final s = AppStrings.of(context);
     final initialStart = customStart ?? DateTime(now.year, now.month, 1);
     final start = await showDatePicker(
       context: context,
-      locale: const Locale('ko', 'KR'),
+      locale: s.language.locale,
       initialDate: initialStart,
       firstDate: DateTime(2000),
       lastDate: DateTime(2100),
-      helpText: '조회 시작일 선택',
-      cancelText: '취소',
-      confirmText: '다음',
+      helpText: s['datePickerStartHelp'],
+      cancelText: s['cancel'],
+      confirmText: s['datePickerNext'],
     );
     if (start == null || !mounted) return;
     final initialEnd = (customEnd != null && !customEnd!.isBefore(start)) ? customEnd! : start;
     final end = await showDatePicker(
       context: context,
-      locale: const Locale('ko', 'KR'),
+      locale: s.language.locale,
       initialDate: initialEnd,
       firstDate: start,
       lastDate: DateTime(2100),
-      helpText: '조회 종료일 선택',
-      cancelText: '취소',
-      confirmText: '확인',
+      helpText: s['datePickerEndHelp'],
+      cancelText: s['cancel'],
+      confirmText: s['confirm'],
     );
     if (end == null || !mounted) return;
     setState(() {
@@ -1973,35 +2126,39 @@ class _ExpensesPageState extends State<ExpensesPage> {
 
   Future<void> _exportExcel() async {
     if (exporting) return;
+    final s = AppStrings.of(context);
     setState(() => exporting = true);
     try {
       final rows = await _future;
       if (!mounted) return;
       if (rows.isEmpty) {
-        _showSnack(context, '선택한 기간에 내보낼 지출 내역이 없습니다.');
+        _showSnack(context, s['noExpensesToExport']);
         return;
       }
-      final bytes = buildExpensesWorkbook(rows);
+      final bytes = buildExpensesWorkbook(rows, language: s.language);
       final dir = await getTemporaryDirectory();
       final range = _range;
       final name = range == null
-          ? '지출내역_전체.xlsx'
-          : '지출내역_${_dateText(range.$1)}_${_dateText(range.$2)}.xlsx';
+          ? s['exportFileNameAll']
+          : s.tr('exportFileNameRange', {
+              'start': _dateText(range.$1),
+              'end': _dateText(range.$2),
+            });
       final file = File('${dir.path}/$name');
       await file.writeAsBytes(bytes, flush: true);
       await SharePlus.instance.share(
         ShareParams(
           files: [XFile(file.path)],
-          text: '지출 내역 엑셀 파일',
-          title: '지출 내역 공유',
+          text: s['exportShareText'],
+          title: s['exportShareTitle'],
         ),
       );
       if (!mounted) return;
-      _showSnack(context, '엑셀 파일을 만들었습니다. 공유 화면에서 저장하거나 보낼 수 있습니다.');
+      _showSnack(context, s['exportSuccess']);
     } catch (e) {
-      debugPrint('엑셀 내보내기 오류: $e');
+      debugPrint('Excel export error: $e');
       if (!mounted) return;
-      _showSnack(context, _localizeGeneralError(e, fallback: '엑셀 파일을 만들지 못했습니다. 잠시 후 다시 시도해 주세요.'));
+      _showSnack(context, _localizeGeneralError(e, fallback: s['exportFailed'], language: s.language));
     } finally {
       if (mounted) setState(() => exporting = false);
     }
@@ -2009,6 +2166,8 @@ class _ExpensesPageState extends State<ExpensesPage> {
 
   @override
   Widget build(BuildContext context) {
+    final strings = AppStrings.of(context);
+    final lang = strings.language;
     return Column(
       children: [
         Padding(
@@ -2018,11 +2177,11 @@ class _ExpensesPageState extends State<ExpensesPage> {
             children: [
               SegmentedButton<_ExpensePeriod>(
                 showSelectedIcon: false,
-                segments: const [
-                  ButtonSegment(value: _ExpensePeriod.thisMonth, label: Text('이번 달', maxLines: 1, overflow: TextOverflow.ellipsis)),
-                  ButtonSegment(value: _ExpensePeriod.lastMonth, label: Text('지난달', maxLines: 1, overflow: TextOverflow.ellipsis)),
-                  ButtonSegment(value: _ExpensePeriod.all, label: Text('전체', maxLines: 1, overflow: TextOverflow.ellipsis)),
-                  ButtonSegment(value: _ExpensePeriod.custom, label: Text('직접 선택', maxLines: 1, overflow: TextOverflow.ellipsis)),
+                segments: [
+                  ButtonSegment(value: _ExpensePeriod.thisMonth, label: Text(strings['periodThisMonth'], maxLines: 1, overflow: TextOverflow.ellipsis)),
+                  ButtonSegment(value: _ExpensePeriod.lastMonth, label: Text(strings['periodLastMonth'], maxLines: 1, overflow: TextOverflow.ellipsis)),
+                  ButtonSegment(value: _ExpensePeriod.all, label: Text(strings['periodAll'], maxLines: 1, overflow: TextOverflow.ellipsis)),
+                  ButtonSegment(value: _ExpensePeriod.custom, label: Text(strings['periodCustom'], maxLines: 1, overflow: TextOverflow.ellipsis)),
                 ],
                 selected: {period},
                 onSelectionChanged: (v) => _selectPeriod(v.first),
@@ -2030,11 +2189,16 @@ class _ExpensesPageState extends State<ExpensesPage> {
               const SizedBox(height: 8),
               Row(
                 children: [
-                  Expanded(child: Text('${widget.mode.label} · 조회 기간: $_periodText')),
+                  Expanded(
+                    child: Text(strings.tr('listSummary', {
+                      'mode': widget.mode.label(strings),
+                      'range': _periodText(strings),
+                    })),
+                  ),
                   TextButton.icon(
                     onPressed: _reload,
                     icon: const Icon(Icons.refresh, size: 18),
-                    label: const Text('새로고침'),
+                    label: Text(strings['refresh']),
                   ),
                 ],
               ),
@@ -2050,7 +2214,7 @@ class _ExpensesPageState extends State<ExpensesPage> {
                       },
                       icon: Icon(newestFirst ? Icons.arrow_downward : Icons.arrow_upward, size: 18),
                       label: Text(
-                        newestFirst ? '정렬: 최신순' : '정렬: 오래된순',
+                        newestFirst ? strings['sortNewest'] : strings['sortOldest'],
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -2062,7 +2226,7 @@ class _ExpensesPageState extends State<ExpensesPage> {
                       onPressed: exporting ? null : _exportExcel,
                       icon: const Icon(Icons.table_view, size: 18),
                       label: Text(
-                        exporting ? '저장 중...' : '엑셀 저장',
+                        exporting ? strings['saving'] : strings['excelSave'],
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -2077,17 +2241,21 @@ class _ExpensesPageState extends State<ExpensesPage> {
         Expanded(
           child: FutureBuilder<List<Map<String, dynamic>>>(
             future: _future,
-            builder: (context, s) {
-              if (s.hasError) {
+            builder: (context, snap) {
+              if (snap.hasError) {
                 return _ErrorView(
-                  message: _localizeGeneralError(s.error, fallback: '지출 내역을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.'),
+                  message: _localizeGeneralError(
+                    snap.error,
+                    fallback: strings['loadExpensesFailed'],
+                    language: lang,
+                  ),
                   onRetry: _reload,
                 );
               }
-              if (!s.hasData) return const Center(child: CircularProgressIndicator());
-              final rows = s.data!;
+              if (!snap.hasData) return const Center(child: CircularProgressIndicator());
+              final rows = snap.data!;
               if (rows.isEmpty) {
-                return const Center(child: Text('선택한 기간에 지출 내역이 없습니다.'));
+                return Center(child: Text(strings['noExpensesInPeriod']));
               }
               final total = rows.fold<int>(0, (a, r) => a + ((r['amount'] as num?)?.toInt() ?? 0));
               return RefreshIndicator(
@@ -2095,21 +2263,26 @@ class _ExpensesPageState extends State<ExpensesPage> {
                 child: ListView(
                   children: [
                     ...rows.map(
-                      (r) => ListTile(
-                        onTap: () => _openDetail(r),
-                        leading: Icon(r['expense_type'] == 'company' ? Icons.business : Icons.person),
-                        title: Text(purposeDisplayText(r['purpose']?.toString())),
-                        subtitle: Text(
-                          '${r['used_on']} · ${r['merchant_name'] ?? ''} · ${categoryDisplayLabel(r['category']?.toString(), r['purpose']?.toString())}${(r['place']?.toString() ?? '').isEmpty ? '' : '\n사용 장소: ${r['place']}'}',
-                        ),
-                        isThreeLine: (r['place']?.toString() ?? '').isNotEmpty,
-                        trailing: ExpenseTrailing(amount: (r['amount'] as num?)?.toInt() ?? 0),
-                      ),
+                      (r) {
+                        final place = r['place']?.toString() ?? '';
+                        final rawPurpose = r['purpose']?.toString();
+                        return ListTile(
+                          onTap: () => _openDetail(r),
+                          leading: Icon(r['expense_type'] == 'company' ? Icons.business : Icons.person),
+                          title: Text(itemDisplayText(rawPurpose, lang)),
+                          subtitle: Text(
+                            '${r['used_on']} · ${r['merchant_name'] ?? ''} · ${categoryDisplayLabel(r['category']?.toString(), rawPurpose, lang)}'
+                            '${place.isEmpty ? '' : strings.tr('placeLine', {'place': place})}',
+                          ),
+                          isThreeLine: place.isNotEmpty,
+                          trailing: ExpenseTrailing(amount: (r['amount'] as num?)?.toInt() ?? 0),
+                        );
+                      },
                     ),
                     Padding(
                       padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
                       child: Text(
-                        '합계: ₩${money.format(total)} · ${rows.length}건',
+                        strings.tr('totalSummary', {'amount': money.format(total), 'n': rows.length}),
                         textAlign: TextAlign.end,
                         style: const TextStyle(fontWeight: FontWeight.bold),
                       ),
@@ -2145,14 +2318,13 @@ class _ExpenseDetailPageState extends State<ExpenseDetailPage> {
   late final TextEditingController amount;
   late final TextEditingController merchant;
   late final TextEditingController purpose;
-  late final TextEditingController directCategory;
   late final TextEditingController place;
   late final TextEditingController memo;
   late String category;
   bool busy = false;
   bool imageLoading = true;
   String? imageUrl;
-  String? imageMessage;
+  String? imageMessageKey;
 
   bool get isCompany => widget.mode == AppMode.company;
 
@@ -2166,9 +2338,7 @@ class _ExpenseDetailPageState extends State<ExpenseDetailPage> {
     merchant = TextEditingController(text: e['merchant_name']?.toString() ?? '');
     final parsedPurpose = parseStoredPurpose(e['purpose']?.toString());
     purpose = TextEditingController(text: parsedPurpose.purpose);
-    directCategory = TextEditingController(text: parsedPurpose.directCategory ?? '');
-    final savedCategory = e['category']?.toString();
-    category = const ['meal', 'snack', 'fuel', 'parking', 'other'].contains(savedCategory) ? savedCategory! : 'other';
+    category = normalizeExpenseCategoryKey(e['category']?.toString());
     place = TextEditingController(text: e['place']?.toString() ?? '');
     memo = TextEditingController(text: e['memo']?.toString() ?? '');
     _loadReceiptImage();
@@ -2180,7 +2350,6 @@ class _ExpenseDetailPageState extends State<ExpenseDetailPage> {
     amount.dispose();
     merchant.dispose();
     purpose.dispose();
-    directCategory.dispose();
     place.dispose();
     memo.dispose();
     super.dispose();
@@ -2193,7 +2362,7 @@ class _ExpenseDetailPageState extends State<ExpenseDetailPage> {
     final receiptId = widget.expense['receipt_id']?.toString();
     if (receiptId == null || receiptId.isEmpty) {
       imageLoading = false;
-      imageMessage = '연결된 영수증 사진이 없습니다.';
+      imageMessageKey = 'noReceiptPhoto';
       return;
     }
     try {
@@ -2203,7 +2372,7 @@ class _ExpenseDetailPageState extends State<ExpenseDetailPage> {
         if (!mounted) return;
         setState(() {
           imageLoading = false;
-          imageMessage = '연결된 영수증 사진이 없습니다.';
+          imageMessageKey = 'noReceiptPhoto';
         });
         return;
       }
@@ -2214,26 +2383,30 @@ class _ExpenseDetailPageState extends State<ExpenseDetailPage> {
         imageLoading = false;
       });
     } catch (e) {
-      debugPrint('영수증 사진 불러오기 오류: $e');
+      debugPrint('Receipt photo load error: $e');
       if (!mounted) return;
       setState(() {
         imageLoading = false;
-        imageMessage = '영수증 사진을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.';
+        imageMessageKey = 'receiptPhotoLoadFailed';
       });
     }
   }
 
   Future<void> _save() async {
+    final s = AppStrings.of(context);
     final usedOnText = usedOn.text.trim();
-    // 사용 월/일과 금액만 필수이고, 사용 용도·사용 장소는 비워 둔 채로 수정 저장해도 된다.
-    final problem = validateExpenseFields(usedOn: usedOnText, amount: amountValue);
+    // 사용 월/일과 금액만 필수이고, 품목·사용 장소는 비워 둔 채로 수정 저장해도 된다.
+    final problem = validateExpenseFields(
+      usedOn: usedOnText,
+      amount: amountValue,
+      language: s.language,
+    );
     if (problem != null) {
       _showSnack(context, problem);
       return;
     }
     final amountToSave = amountValue;
-    final directCategoryText = category == 'other' ? directCategory.text.trim() : '';
-    final storedPurpose = buildStoredPurpose(purpose.text.trim(), directCategory: directCategoryText);
+    final storedPurpose = buildStoredPurpose(purpose.text.trim());
     final placeText = place.text.trim();
     final memoText = memo.text.trim();
     final values = {
@@ -2255,12 +2428,12 @@ class _ExpenseDetailPageState extends State<ExpenseDetailPage> {
         await db.from('expenses').update(values).eq('id', widget.expense['id']);
       }
       if (!mounted) return;
-      _showSnack(context, '지출 내역을 수정했습니다.');
+      _showSnack(context, s['editSaved']);
       Navigator.of(context).pop(true);
     } catch (e) {
-      debugPrint('지출 수정 오류: $e');
+      debugPrint('Expense update error: $e');
       if (mounted) {
-        _showSnack(context, _localizeGeneralError(e, fallback: '지출 내역을 수정하지 못했습니다. 잠시 후 다시 시도해 주세요.'));
+        _showSnack(context, _localizeGeneralError(e, fallback: s['editFailed'], language: s.language));
       }
     } finally {
       if (mounted) setState(() => busy = false);
@@ -2268,14 +2441,15 @@ class _ExpenseDetailPageState extends State<ExpenseDetailPage> {
   }
 
   Future<void> _delete() async {
+    final s = AppStrings.of(context);
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('지출 내역 삭제'),
-        content: const Text('이 지출 내역과 영수증을 삭제할까요?'),
+        title: Text(s['deleteDialogTitle']),
+        content: Text(s['deleteDialogContent']),
         actions: [
-          TextButton(onPressed: () => Navigator.of(dialogContext).pop(false), child: const Text('취소')),
-          FilledButton(onPressed: () => Navigator.of(dialogContext).pop(true), child: const Text('삭제')),
+          TextButton(onPressed: () => Navigator.of(dialogContext).pop(false), child: Text(s['cancel'])),
+          FilledButton(onPressed: () => Navigator.of(dialogContext).pop(true), child: Text(s['delete'])),
         ],
       ),
     );
@@ -2294,7 +2468,7 @@ class _ExpenseDetailPageState extends State<ExpenseDetailPage> {
             await db.storage.from('receipts').remove([imagePath]);
           }
         } catch (e) {
-          debugPrint('영수증 사진 삭제 오류: $e');
+          debugPrint('Receipt photo delete error: $e');
         }
       }
       // 2) 지출 내역 → 3) 영수증 기록 순서로 삭제한다.
@@ -2303,20 +2477,20 @@ class _ExpenseDetailPageState extends State<ExpenseDetailPage> {
         try {
           await db.from('receipts').delete().eq('id', receiptId);
         } catch (e) {
-          debugPrint('영수증 기록 삭제 오류: $e');
+          debugPrint('Receipt record delete error: $e');
           receiptCleanupFailed = true;
         }
       }
       if (!mounted) return;
       _showSnack(
         context,
-        receiptCleanupFailed ? '지출 내역을 삭제했습니다. 연결된 영수증 기록은 정리하지 못했습니다.' : '지출 내역과 영수증을 삭제했습니다.',
+        receiptCleanupFailed ? s['deleteReceiptCleanupFailed'] : s['deletedExpense'],
       );
       Navigator.of(context).pop(true);
     } catch (e) {
-      debugPrint('지출 삭제 오류: $e');
+      debugPrint('Expense delete error: $e');
       if (mounted) {
-        _showSnack(context, _localizeGeneralError(e, fallback: '지출 내역을 삭제하지 못했습니다. 잠시 후 다시 시도해 주세요.'));
+        _showSnack(context, _localizeGeneralError(e, fallback: s['deleteFailed'], language: s.language));
       }
     } finally {
       if (mounted) setState(() => busy = false);
@@ -2324,6 +2498,7 @@ class _ExpenseDetailPageState extends State<ExpenseDetailPage> {
   }
 
   void _openFullScreenImage(String url) {
+    final s = AppStrings.of(context);
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         fullscreenDialog: true,
@@ -2334,8 +2509,8 @@ class _ExpenseDetailPageState extends State<ExpenseDetailPage> {
             loadingBuilder: (context, widget, progress) => progress == null
                 ? widget
                 : const Center(child: CircularProgressIndicator(color: Colors.white)),
-            errorBuilder: (context, error, stackTrace) => const Center(
-              child: Text('영수증 사진을 불러오지 못했습니다.', style: TextStyle(color: Colors.white)),
+            errorBuilder: (context, error, stackTrace) => Center(
+              child: Text(s['receiptPhotoLoadFailedShort'], style: const TextStyle(color: Colors.white)),
             ),
           ),
         ),
@@ -2344,14 +2519,15 @@ class _ExpenseDetailPageState extends State<ExpenseDetailPage> {
   }
 
   Widget _receiptPreview() {
+    final s = AppStrings.of(context);
     final Widget child;
     if (imageLoading) {
-      child = const Column(
+      child = Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          CircularProgressIndicator(),
-          SizedBox(height: 8),
-          Text('영수증 사진을 불러오는 중입니다...'),
+          const CircularProgressIndicator(),
+          const SizedBox(height: 8),
+          Text(s['receiptPhotoLoading']),
         ],
       );
     } else if (imageUrl != null) {
@@ -2369,25 +2545,25 @@ class _ExpenseDetailPageState extends State<ExpenseDetailPage> {
                 fit: BoxFit.contain,
                 loadingBuilder: (context, widget, progress) => progress == null
                     ? widget
-                    : const SizedBox(
+                    : SizedBox(
                         height: 220,
                         child: Column(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
-                            CircularProgressIndicator(),
-                            SizedBox(height: 8),
-                            Text('영수증 사진을 불러오는 중입니다...'),
+                            const CircularProgressIndicator(),
+                            const SizedBox(height: 8),
+                            Text(s['receiptPhotoLoading']),
                           ],
                         ),
                       ),
-                errorBuilder: (context, error, stackTrace) => const SizedBox(
+                errorBuilder: (context, error, stackTrace) => SizedBox(
                   height: 120,
-                  child: Center(child: Text('영수증 사진을 불러오지 못했습니다.')),
+                  child: Center(child: Text(s['receiptPhotoLoadFailedShort'])),
                 ),
               ),
               Padding(
                 padding: const EdgeInsets.all(8),
-                child: fullScreenHintBadge(),
+                child: fullScreenHintBadge(context),
               ),
             ],
           ),
@@ -2396,7 +2572,7 @@ class _ExpenseDetailPageState extends State<ExpenseDetailPage> {
     } else {
       child = SizedBox(
         height: 120,
-        child: Center(child: Text(imageMessage ?? '연결된 영수증 사진이 없습니다.')),
+        child: Center(child: Text(s[imageMessageKey ?? 'noReceiptPhoto'])),
       );
     }
     return Card(
@@ -2406,50 +2582,57 @@ class _ExpenseDetailPageState extends State<ExpenseDetailPage> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('지출 상세')),
-    body: SafeArea(
-      child: ListView(
-        padding: const EdgeInsets.all(20),
-        children: [
-          Text('영수증 사진', style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 8),
-          _receiptPreview(),
-          const SizedBox(height: 16),
-          _field('사용 월 / 일', usedOn, hint: '예: 2026-12-18'),
-          _field('금액', amount, numeric: true),
-          _field('영수증 상호명', merchant),
-          const SizedBox(height: 10),
-          DropdownButtonFormField<String>(
-            key: ValueKey('detail-category-$category'),
-            initialValue: category,
-            decoration: const InputDecoration(labelText: '지출 종류', border: OutlineInputBorder()),
-            items: _categoryMenuItems,
-            onChanged: busy ? null : (v) => setState(() => category = v ?? 'other'),
-          ),
-          if (category == 'other') _field('기타 지출 종류 (직접 입력)', directCategory, hint: '예: 세탁, 약국, 통신비'),
-          _field('사용 용도', purpose, hint: '선택 입력 · 예: 점심 식사, 현장 소모품 구입'),
-          if (isCompany) ...[
-            _field('사용 장소', place, hint: '선택 입력 · 예: OO공장 전기실 / OO거래처'),
-            _field('비고', memo, hint: '선택 입력'),
+  Widget build(BuildContext context) {
+    final s = AppStrings.of(context);
+    return Scaffold(
+      appBar: AppBar(title: Text(s['detailTitle'])),
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(20),
+          children: [
+            Text(s['receiptPhotoTitle'], style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 8),
+            _receiptPreview(),
+            const SizedBox(height: 16),
+            _field(s['fieldUsedOn'], usedOn, hint: s['hintDate']),
+            _field(s['fieldAmount'], amount, numeric: true),
+            _field(s['fieldMerchant'], merchant),
+            const SizedBox(height: 10),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(s['fieldCategory'], style: Theme.of(context).textTheme.labelLarge),
+                const SizedBox(height: 6),
+                CategoryChips(
+                  selected: category,
+                  enabled: !busy,
+                  onSelected: (value) => setState(() => category = value),
+                ),
+              ],
+            ),
+            _field(s['fieldItem'], purpose, hint: s['hintItem']),
+            if (isCompany) ...[
+              _field(s['fieldPlace'], place, hint: s['hintPlace']),
+              _field(s['fieldMemo'], memo, hint: s['hintMemo']),
+            ],
+            const SizedBox(height: 20),
+            FilledButton.icon(
+              onPressed: busy ? null : _save,
+              icon: const Icon(Icons.save_outlined),
+              label: Text(busy ? s['processing'] : s['saveEdit']),
+            ),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: busy ? null : _delete,
+              icon: const Icon(Icons.delete_outline),
+              label: Text(s['delete']),
+              style: OutlinedButton.styleFrom(foregroundColor: Theme.of(context).colorScheme.error),
+            ),
           ],
-          const SizedBox(height: 20),
-          FilledButton.icon(
-            onPressed: busy ? null : _save,
-            icon: const Icon(Icons.save_outlined),
-            label: Text(busy ? '처리 중...' : '수정 저장'),
-          ),
-          const SizedBox(height: 8),
-          OutlinedButton.icon(
-            onPressed: busy ? null : _delete,
-            icon: const Icon(Icons.delete_outline),
-            label: const Text('삭제'),
-            style: OutlinedButton.styleFrom(foregroundColor: Theme.of(context).colorScheme.error),
-          ),
-        ],
+        ),
       ),
-    ),
-  );
+    );
+  }
 
   Widget _field(String label, TextEditingController controller, {bool numeric = false, String? hint}) => Padding(
     padding: const EdgeInsets.only(top: 10),
@@ -2494,15 +2677,21 @@ class _StatisticsPageState extends State<StatisticsPage> {
   @override
   Widget build(BuildContext context) => FutureBuilder<List<Map<String, dynamic>>>(
     future: _future,
-    builder: (context, s) {
-      if (s.hasError) {
+    builder: (context, snap) {
+      final strings = AppStrings.of(context);
+      final lang = strings.language;
+      if (snap.hasError) {
         return _ErrorView(
-          message: _localizeGeneralError(s.error, fallback: '지출 통계를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.'),
+          message: _localizeGeneralError(
+            snap.error,
+            fallback: strings['statsLoadFailed'],
+            language: lang,
+          ),
           onRetry: _reload,
         );
       }
-      if (!s.hasData) return const Center(child: CircularProgressIndicator());
-      final rows = s.data!;
+      if (!snap.hasData) return const Center(child: CircularProgressIndicator());
+      final rows = snap.data!;
       final dataYears = rows
           .map((r) => int.tryParse((r['used_on']?.toString() ?? '').split('-').first))
           .whereType<int>()
@@ -2512,13 +2701,15 @@ class _StatisticsPageState extends State<StatisticsPage> {
       int sumOf(Iterable<Map<String, dynamic>> list) =>
           list.fold<int>(0, (a, r) => a + ((r['amount'] as num?)?.toInt() ?? 0));
       final total = sumOf(filtered);
-      const categories = ['meal', 'snack', 'fuel', 'parking', 'other'];
       return ListView(
         padding: const EdgeInsets.all(20),
         children: [
-          const Text('지출 통계', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
+          Text(strings['statsTitle'], style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
           const SizedBox(height: 4),
-          Text('${widget.mode.label} 지출만 집계됩니다.', style: const TextStyle(fontSize: 12, color: Colors.grey)),
+          Text(
+            strings.tr('statsOnlyMode', {'mode': widget.mode.label(strings)}),
+            style: const TextStyle(fontSize: 12, color: Colors.grey),
+          ),
           const SizedBox(height: 12),
           Row(
             children: [
@@ -2526,8 +2717,8 @@ class _StatisticsPageState extends State<StatisticsPage> {
                 child: DropdownButtonFormField<int>(
                   key: ValueKey('stat-year-${years.join(',')}-$year'),
                   initialValue: year,
-                  decoration: const InputDecoration(labelText: '연도', border: OutlineInputBorder()),
-                  items: years.map((y) => DropdownMenuItem(value: y, child: Text('$y년'))).toList(),
+                  decoration: InputDecoration(labelText: strings['statsYear'], border: const OutlineInputBorder()),
+                  items: years.map((y) => DropdownMenuItem(value: y, child: Text(strings.yearLabel(y)))).toList(),
                   onChanged: (v) {
                     if (v != null) setState(() => year = v);
                   },
@@ -2538,10 +2729,10 @@ class _StatisticsPageState extends State<StatisticsPage> {
                 child: DropdownButtonFormField<int>(
                   key: ValueKey('stat-month-$month'),
                   initialValue: month,
-                  decoration: const InputDecoration(labelText: '월', border: OutlineInputBorder()),
+                  decoration: InputDecoration(labelText: strings['statsMonth'], border: const OutlineInputBorder()),
                   items: [
-                    const DropdownMenuItem(value: 0, child: Text('전체')),
-                    ...List.generate(12, (i) => DropdownMenuItem(value: i + 1, child: Text('${i + 1}월'))),
+                    DropdownMenuItem(value: 0, child: Text(strings['statsAll'])),
+                    ...List.generate(12, (i) => DropdownMenuItem(value: i + 1, child: Text(strings.monthLabel(i + 1)))),
                   ],
                   onChanged: (v) => setState(() => month = v ?? 0),
                 ),
@@ -2549,28 +2740,28 @@ class _StatisticsPageState extends State<StatisticsPage> {
             ],
           ),
           const SizedBox(height: 16),
-          Text('$year년 ${month == 0 ? '전체' : '$month월'} 총지출', style: Theme.of(context).textTheme.titleMedium),
+          Text(strings.statsTotalHeading(year, month), style: Theme.of(context).textTheme.titleMedium),
           Text('₩${money.format(total)}', style: Theme.of(context).textTheme.headlineMedium),
           const SizedBox(height: 8),
           ListTile(
             contentPadding: EdgeInsets.zero,
             leading: Icon(widget.mode == AppMode.personal ? Icons.person : Icons.business),
-            title: Text('${widget.mode.label} 지출'),
+            title: Text(strings.tr('statsModeExpense', {'mode': widget.mode.label(strings)})),
             trailing: Text('₩${money.format(total)}'),
           ),
           ListTile(
             contentPadding: EdgeInsets.zero,
             leading: const Icon(Icons.receipt_long),
-            title: const Text('내역 건수'),
-            trailing: Text('${filtered.length}건'),
+            title: Text(strings['statsCountTitle']),
+            trailing: Text(strings.tr('countUnit', {'n': filtered.length})),
           ),
           const Divider(),
-          const Text('지출 종류별', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-          ...categories.map((c) {
-            final value = sumOf(filtered.where((r) => r['category'] == c));
+          Text(strings['statsByCategory'], style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+          ...expenseCategoryKeys.map((c) {
+            final value = sumOf(filtered.where((r) => normalizeExpenseCategoryKey(r['category']?.toString()) == c));
             return ListTile(
               contentPadding: EdgeInsets.zero,
-              title: Text(categoryLabel(c)),
+              title: Text(categoryLabel(c, lang)),
               trailing: Text('₩${money.format(value)}'),
             );
           }),
@@ -2585,23 +2776,26 @@ class _ErrorView extends StatelessWidget {
   final String message;
   final VoidCallback? onRetry;
   @override
-  Widget build(BuildContext context) => Center(
-    child: Padding(
-      padding: const EdgeInsets.all(24),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Icon(Icons.error_outline, size: 40, color: Colors.grey),
-          const SizedBox(height: 12),
-          Text(message, textAlign: TextAlign.center),
-          if (onRetry != null) ...[
+  Widget build(BuildContext context) {
+    final s = AppStrings.of(context);
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.error_outline, size: 40, color: Colors.grey),
             const SizedBox(height: 12),
-            OutlinedButton.icon(onPressed: onRetry, icon: const Icon(Icons.refresh), label: const Text('다시 시도')),
+            Text(message, textAlign: TextAlign.center),
+            if (onRetry != null) ...[
+              const SizedBox(height: 12),
+              OutlinedButton.icon(onPressed: onRetry, icon: const Icon(Icons.refresh), label: Text(s['retry'])),
+            ],
           ],
-        ],
+        ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 class _LoadingView extends StatelessWidget {
@@ -2630,6 +2824,68 @@ class _Credentials {
   final String password;
 }
 
+/// 설정 맨 위의 `언어 / Language` 항목.
+/// 누르면 아래로 차례차례 나열된 선택 목록(바텀시트)이 열린다.
+/// 순서(위→아래 고정): 한국어 → English → 日本語. 현재 언어에 체크 표시.
+/// 항목을 탭하면 시트가 닫히고 앱 재시작 없이 즉시 언어가 바뀌며 저장된다.
+class LanguageSettingTile extends StatelessWidget {
+  const LanguageSettingTile({super.key});
+
+  Future<void> _openLanguageSheet(BuildContext context) async {
+    final current = AppLanguageController.instance.value;
+    final selected = await showModalBottomSheet<AppLanguage>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) {
+        final s = AppStrings.of(sheetContext);
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    s['languageSettingTitle'],
+                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ),
+              for (final language in AppLanguage.values)
+                ListTile(
+                  key: ValueKey('language-option-${language.code}'),
+                  title: Text(language.nativeLabel),
+                  selected: language == current,
+                  trailing: language == current ? const Icon(Icons.check) : null,
+                  onTap: () => Navigator.of(sheetContext).pop(language),
+                ),
+              const SizedBox(height: 8),
+            ],
+          ),
+        );
+      },
+    );
+    if (selected != null) {
+      await AppLanguageController.instance.setLanguage(selected);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = AppStrings.of(context);
+    return ListTile(
+      key: const ValueKey('language-setting-tile'),
+      contentPadding: EdgeInsets.zero,
+      leading: const Icon(Icons.language),
+      title: Text(s['languageSettingTitle']),
+      subtitle: Text(s.language.nativeLabel),
+      trailing: const Icon(Icons.chevron_right),
+      onTap: () => _openLanguageSheet(context),
+    );
+  }
+}
+
 class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key});
   @override
@@ -2649,10 +2905,11 @@ class _SettingsPageState extends State<SettingsPage> {
   );
 
   Future<void> _linkEmail() async {
+    final s = AppStrings.of(context);
     final creds = await _askCredentials(
-      title: '이메일 연결하기',
-      description: '지금 사용하는 기기 내역을 이메일 계정에 연결합니다. 이메일과 비밀번호(6자 이상)를 입력해 주세요.',
-      actionLabel: '연결하기',
+      title: s['linkEmailTitle'],
+      description: s['linkEmailDescription'],
+      actionLabel: s['linkAction'],
     );
     if (creds == null || !mounted) return;
     setState(() => busy = true);
@@ -2663,39 +2920,42 @@ class _SettingsPageState extends State<SettingsPage> {
       final needsConfirm = user?.emailConfirmedAt == null && user?.isAnonymous == true;
       _showSnack(
         context,
-        needsConfirm
-            ? '이메일 연결 요청을 보냈습니다. 메일함에서 인증 링크를 눌러 주세요.'
-            : '이메일 연결이 완료되었습니다. 이제 다른 기기에서도 로그인해 내역을 불러올 수 있습니다.',
+        needsConfirm ? s['linkEmailSent'] : s['linkEmailDone'],
       );
     } on AuthException catch (e) {
-      debugPrint('이메일 연결 오류: ${e.message}');
-      if (mounted) _showSnack(context, _localizeAuthError(e.message));
+      debugPrint('Email link auth error: ${e.message}');
+      if (mounted) _showSnack(context, _localizeAuthError(e.message, language: s.language));
     } catch (e) {
-      debugPrint('이메일 연결 오류: $e');
-      if (mounted) _showSnack(context, _localizeGeneralError(e, fallback: '이메일을 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.'));
+      debugPrint('Email link error: $e');
+      if (mounted) {
+        _showSnack(context, _localizeGeneralError(e, fallback: s['linkEmailFailed'], language: s.language));
+      }
     } finally {
       if (mounted) setState(() => busy = false);
     }
   }
 
   Future<void> _loadExistingAccount() async {
+    final s = AppStrings.of(context);
     final creds = await _askCredentials(
-      title: '기존 계정 불러오기',
-      description: '이전에 사용하던 이메일 계정으로 로그인하면 그 계정에 저장된 내역을 불러옵니다.',
-      actionLabel: '불러오기',
+      title: s['loadExisting'],
+      description: s['loadExistingDesc'],
+      actionLabel: s['loadAction'],
     );
     if (creds == null || !mounted) return;
     setState(() => busy = true);
     try {
       await db.auth.signInWithPassword(email: creds.email, password: creds.password);
       if (!mounted) return;
-      _showSnack(context, '기존 계정으로 연결되었습니다. 저장된 내역을 불러옵니다.');
+      _showSnack(context, s['loadExistingDone']);
     } on AuthException catch (e) {
-      debugPrint('기존 계정 연결 오류: ${e.message}');
-      if (mounted) _showSnack(context, _localizeAuthError(e.message));
+      debugPrint('Existing account auth error: ${e.message}');
+      if (mounted) _showSnack(context, _localizeAuthError(e.message, language: s.language));
     } catch (e) {
-      debugPrint('기존 계정 연결 오류: $e');
-      if (mounted) _showSnack(context, _localizeGeneralError(e, fallback: '기존 계정을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.'));
+      debugPrint('Existing account load error: $e');
+      if (mounted) {
+        _showSnack(context, _localizeGeneralError(e, fallback: s['loadExistingFailed'], language: s.language));
+      }
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -2705,6 +2965,7 @@ class _SettingsPageState extends State<SettingsPage> {
   Widget build(BuildContext context) => StreamBuilder<AuthState>(
     stream: db.auth.onAuthStateChange,
     builder: (context, _) {
+      final s = AppStrings.of(context);
       final user = db.auth.currentUser;
       final isAnonymous = user?.isAnonymous ?? true;
       final email = user?.email;
@@ -2712,35 +2973,38 @@ class _SettingsPageState extends State<SettingsPage> {
       return ListView(
         padding: const EdgeInsets.all(20),
         children: [
-          const Text('설정', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 16),
-          const Text('클라우드 백업 (계정 연결)', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+          Text(s['settingsTitle'], style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          // 설정 맨 위: 언어 / Language — 누르면 세로 목록(바텀시트)으로 언어를 고른다.
+          const LanguageSettingTile(),
+          const Divider(height: 24),
+          Text(s['cloudBackupTitle'], style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
           if (isAnonymous) ...[
-            const Text('현재 기기 자동 연결 중 (선택 사항: 이메일을 연결하면 폰을 바꿔도 복원할 수 있습니다)'),
+            Text(s['anonymousStatus']),
             if (hasEmail) ...[
               const SizedBox(height: 8),
-              Text('연결 확인 중인 이메일: $email'),
-              const Text('메일함에서 인증 링크를 누르면 이메일 연결이 완료됩니다.', style: TextStyle(fontSize: 12, color: Colors.grey)),
+              Text(s.tr('pendingEmail', {'email': email})),
+              Text(s['emailConfirmHint'], style: const TextStyle(fontSize: 12, color: Colors.grey)),
             ],
             const SizedBox(height: 12),
             FilledButton.icon(
               onPressed: busy ? null : _linkEmail,
               icon: const Icon(Icons.mark_email_read_outlined),
-              label: const Text('이메일 연결하기'),
+              label: Text(s['linkEmail']),
             ),
             const SizedBox(height: 8),
             OutlinedButton.icon(
               onPressed: busy ? null : _loadExistingAccount,
               icon: const Icon(Icons.login),
-              label: const Text('기존 계정 불러오기'),
+              label: Text(s['loadExisting']),
             ),
           ] else ...[
             ListTile(
               contentPadding: EdgeInsets.zero,
               leading: const Icon(Icons.verified_user_outlined),
-              title: const Text('이메일 연결됨'),
-              subtitle: Text(email ?? '이메일 정보 없음'),
+              title: Text(s['emailConnected']),
+              subtitle: Text(email ?? s['noEmailInfo']),
             ),
           ],
           if (busy)
@@ -2749,9 +3013,9 @@ class _SettingsPageState extends State<SettingsPage> {
               child: LinearProgressIndicator(),
             ),
           const Divider(height: 32),
-          const ListTile(leading: Icon(Icons.cloud_done), title: Text('클라우드 저장'), subtitle: Text('내 계정에만 저장되고 로그인하면 어느 기기에서든 불러옵니다')),
-          const ListTile(leading: Icon(Icons.lock), title: Text('계정 데이터 보호'), subtitle: Text('계정마다 따로 보관되어 다른 사람은 내 데이터를 볼 수 없습니다')),
-          const ListTile(leading: Icon(Icons.info_outline), title: Text('앱 버전'), subtitle: Text('개발용 0.1.0')),
+          ListTile(leading: const Icon(Icons.cloud_done), title: Text(s['cloudSaveTitle']), subtitle: Text(s['cloudSaveSubtitle'])),
+          ListTile(leading: const Icon(Icons.lock), title: Text(s['protectionTitle']), subtitle: Text(s['protectionSubtitle'])),
+          ListTile(leading: const Icon(Icons.info_outline), title: Text(s['appVersionTitle']), subtitle: Text(s['appVersionSubtitle'])),
         ],
       );
     },
@@ -2780,53 +3044,60 @@ class _AccountDialogState extends State<_AccountDialog> {
   }
 
   void _submit() {
+    final s = AppStrings.of(context);
     final emailText = email.text.trim();
     final passwordText = password.text;
     if (emailText.isEmpty || !RegExp(r'^[^@\s]+@[^@\s]+$').hasMatch(emailText)) {
-      setState(() => error = '이메일 주소를 정확히 입력해 주세요. (예: name@naver.com)');
+      setState(() => error = s['emailInvalid']);
       return;
     }
     if (passwordText.length < 6) {
-      setState(() => error = '비밀번호는 6자 이상으로 입력해 주세요.');
+      setState(() => error = s['passwordTooShort']);
       return;
     }
     Navigator.of(context).pop(_Credentials(emailText, passwordText));
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: Text(widget.title),
-    content: SingleChildScrollView(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(widget.description),
-          const SizedBox(height: 16),
-          TextField(
-            controller: email,
-            keyboardType: TextInputType.emailAddress,
-            textInputAction: TextInputAction.next,
-            autocorrect: false,
-            decoration: const InputDecoration(labelText: '이메일', hintText: '예: name@naver.com'),
-          ),
-          TextField(
-            controller: password,
-            obscureText: true,
-            textInputAction: TextInputAction.done,
-            onSubmitted: (_) => _submit(),
-            decoration: const InputDecoration(labelText: '비밀번호', helperText: '6자 이상 입력'),
-          ),
-          if (error != null) ...[
-            const SizedBox(height: 12),
-            Text(error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+  Widget build(BuildContext context) {
+    final s = AppStrings.of(context);
+    return AlertDialog(
+      title: Text(widget.title),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(widget.description),
+            const SizedBox(height: 16),
+            TextField(
+              controller: email,
+              keyboardType: TextInputType.emailAddress,
+              textInputAction: TextInputAction.next,
+              autocorrect: false,
+              decoration: InputDecoration(labelText: s['emailLabel'], hintText: s['emailHint']),
+            ),
+            TextField(
+              controller: password,
+              obscureText: true,
+              textInputAction: TextInputAction.done,
+              onSubmitted: (_) => _submit(),
+              decoration: InputDecoration(
+                labelText: s['passwordLabel'],
+                helperText: s['passwordHelper'],
+              ),
+            ),
+            if (error != null) ...[
+              const SizedBox(height: 12),
+              Text(error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+            ],
           ],
-        ],
+        ),
       ),
-    ),
-    actions: [
-      TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('취소')),
-      FilledButton(onPressed: _submit, child: Text(widget.actionLabel)),
-    ],
-  );
+      actions: [
+        TextButton(onPressed: () => Navigator.of(context).pop(), child: Text(s['cancel'])),
+        FilledButton(onPressed: _submit, child: Text(widget.actionLabel)),
+      ],
+    );
+  }
 }

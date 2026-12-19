@@ -11,6 +11,8 @@ import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 
+import 'app_strings.dart';
+
 /// 저장할 영수증 1건의 값.
 class ReceiptSavePayload {
   const ReceiptSavePayload({
@@ -42,11 +44,10 @@ class ReceiptSavePayload {
 
   final String merchantName;
 
-  /// DB 분류 키(meal/snack/fuel/parking/other).
+  /// DB 분류 키(food/snack/transport/living/health/housing/supplies/other).
   final String category;
 
-  /// '[직접분류] 분류명 | 용도' 형식일 수 있는 저장용 purpose.
-  /// 사용 용도는 선택 입력이라 비어 있으면 빈 문자열 `''`로 저장한다(DB `purpose` 컬럼이 NOT NULL).
+  /// 품목(DB `purpose` 컬럼에 저장). 선택 입력이라 비어 있으면 빈 문자열 `''`로 저장한다(NOT NULL).
   final String purpose;
 
   final String ocrText;
@@ -67,7 +68,7 @@ class ReceiptSavePayload {
   final File? image;
 }
 
-/// 영수증 저장 실패 시 사용자에게 보여 줄 한국어 메시지를 담은 예외.
+/// 영수증 저장 실패 시 사용자에게 보여 줄 현재 언어 메시지를 담은 예외.
 class ReceiptSaveException implements Exception {
   const ReceiptSaveException(this.message);
   final String message;
@@ -100,7 +101,7 @@ class ReceiptSaveService {
       try {
         await auth.signInAnonymously();
       } catch (error) {
-        debugPrint('저장 전 기기 자동 연결 재시도 오류: $error');
+        debugPrint('Auto-connect retry before save failed: $error');
       }
       user = auth.currentUser;
     }
@@ -109,7 +110,7 @@ class ReceiptSaveService {
 
   /// expenses 테이블에 넣을 행을 만든다.
   ///
-  /// - `purpose`는 NOT NULL 컬럼이라 사용 용도가 비어 있어도 `''`로 넣는다.
+  /// - `purpose`(품목)는 NOT NULL 컬럼이라 비어 있어도 `''`로 넣는다.
   /// - `place`·`memo`는 회사 지출에서만 저장하고, 비어 있으면 null로 넣는다.
   ///   (개인 지출은 DB 체크 제약에 따라 항상 null)
   @visibleForTesting
@@ -137,7 +138,10 @@ class ReceiptSaveService {
   }
 
   /// 영수증 1건을 저장하고 새 receipts 행의 id를 돌려준다.
-  static Future<String> save(ReceiptSavePayload payload) async {
+  static Future<String> save(
+    ReceiptSavePayload payload, {
+    AppLanguage language = AppLanguage.ko,
+  }) async {
     final override = saveOverride;
     if (override != null) {
       await override(payload);
@@ -150,9 +154,7 @@ class ReceiptSaveService {
     if (image != null) {
       final bytes = await image.readAsBytes();
       if (bytes.isEmpty) {
-        throw const ReceiptSaveException(
-          '영수증 사진 파일이 비어 있어 업로드하지 않았습니다. 사진을 다시 찍거나 다시 불러와 주세요.',
-        );
+        throw ReceiptSaveException(AppStrings(language)['saveEmptyPhoto']);
       }
       imagePath = '${payload.userId}/$id.jpg';
       await db.storage

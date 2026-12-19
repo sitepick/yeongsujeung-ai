@@ -1,8 +1,11 @@
 // 영수증 사진을 Gemini 2.5 Flash로 정밀 판독해 지출 항목을 JSON으로 돌려주는 Supabase Edge Function.
 //
 // 요청 JSON: { "imageBase64": "...", "mimeType": "image/jpeg" }
-// 응답 JSON: { used_on, amount, merchant_name, category, custom_category, purpose }
-// 실패 응답: { "error": "한국어 안내 메시지" } (HTTP 4xx/5xx)
+// 응답 JSON: { used_on, amount, merchant_name, category, purpose }
+//   - category: 고정 8종(food/snack/transport/living/health/housing/supplies/other)
+//   - purpose: 품목(여러 개면 쉼표로 구분, 맨 앞이 대표 품목)
+// 실패 응답: { "error": "한국어 안내 메시지", "code": "오류_코드" } (HTTP 4xx/5xx)
+//   앱은 code가 있으면 자기 언어 사전의 문구로 바꿔 보여 주고, 없으면 error를 그대로 쓴다.
 //
 // GEMINI_API_KEY는 Supabase Function Secret에만 저장한다.
 //   supabase secrets set GEMINI_API_KEY=<발급받은 키>
@@ -19,11 +22,13 @@ function geminiUrl(model: string): string {
 }
 
 const CATEGORIES = [
-  "meal",
+  "food",
   "snack",
   "transport",
+  "living",
+  "health",
+  "housing",
   "supplies",
-  "entertainment",
   "other",
 ] as const;
 type Category = typeof CATEGORIES[number];
@@ -45,8 +50,8 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-function errorResponse(message: string, status: number): Response {
-  return jsonResponse({ error: message }, status);
+function errorResponse(code: string, message: string, status: number): Response {
+  return jsonResponse({ error: message, code }, status);
 }
 
 // Gemini가 스키마에 맞는 JSON만 출력하도록 응답 스키마를 지정한다.
@@ -68,15 +73,11 @@ const RESPONSE_SCHEMA = {
     category: {
       type: "STRING",
       enum: [...CATEGORIES],
-      description: "지출 종류 6개 중 정확히 하나.",
-    },
-    custom_category: {
-      type: "STRING",
-      description: "category가 other일 때만 짧은 한국어 분류명. 아니면 빈 문자열.",
+      description: "지출 종류 8개 중 정확히 하나.",
     },
     purpose: {
       type: "STRING",
-      description: "구매한 대표 품목/용도 1줄 요약(한국어).",
+      description: "구매한 대표 품목. 여러 개면 쉼표(,)로 구분하고 대표 품목을 맨 앞에 적는다.",
     },
   },
   required: [
@@ -84,7 +85,6 @@ const RESPONSE_SCHEMA = {
     "amount",
     "merchant_name",
     "category",
-    "custom_category",
     "purpose",
   ],
 };
@@ -114,15 +114,19 @@ function buildPrompt(): string {
    - 대표자 인명, 사업자번호, 주소, 전화번호는 제외한다.
    - 상호 뒤에 붙은 "Tel:...", "TEL ...", "전화 ..."는 떼어낸다. (예: "알콩달콩순두부 Tel:051 831 6664" → "알콩달콩순두부")
    - 모르면 ""로 적는다.
-4. category: 다음 6개 키 중 정확히 하나를 적는다.
-   - "meal": 식당·밥집·한식/중식/일식/양식·라멘·우동·순두부·국밥·찌개·분식집 식사·뷔페·주점·호프집 등 식사.
-   - "snack": 편의점(CU, GS25, 세븐일레븐, 이마트24 등)·카페·커피·아메리카노·라떼·베이커리·빵·케이크·디저트·아이스크림·과자·음료. 편의점·카페·커피·디저트는 반드시 "snack".
-   - "transport": 주유·주차·택시·버스·지하철·기차·통행료·하이패스·차량 관련.
-   - "supplies": 문구·사무용품·소모품·공구·부품·생활용품·마트 생필품·약국·세탁·통신비 등 물품/용역 구입.
-   - "entertainment": 영화·노래방·게임·문화생활·구독·접대/오락.
-   - "other": 위 어디에도 해당하지 않을 때.
-5. custom_category: category가 "other"일 때만 짧은 한국어 분류명(예: "약국", "세탁", "의료비", "통신비")을 적고, other가 아니면 반드시 ""로 적는다.
-6. purpose: 구매한 대표 품목이나 사용 용도를 한국어 1줄로 요약한다. (예: "점심 식사 (순두부)", "아메리카노·카페라떼", "주유 (휘발유)")
+4. category: 다음 8개 키 중 정확히 하나를 적는다.
+   - "food": 식비 — 식당·밥집·한식/중식/일식/양식·라멘·우동·순두부·국밥·찌개·분식집 식사·뷔페·주점·호프집·배달 음식.
+   - "snack": 간식·카페 — 편의점(CU, GS25, 세븐일레븐, 이마트24 등)·카페·커피·아메리카노·라떼·베이커리·빵·케이크·디저트·아이스크림·과자·음료. 편의점·카페·커피·디저트는 반드시 "snack".
+   - "transport": 교통 — 주유·주차·택시·버스·지하철·기차·통행료·하이패스·전기차 충전·차량 관련.
+   - "living": 생활용품 — 다이소·마트 생필품·세탁·청소·주방·욕실용품·생활잡화.
+   - "health": 건강·의약 — 약국·병원·의원·치과·한의원·건강식품·영양제·진료비·의료비.
+   - "housing": 주거·공과금 — 전기요금·가스요금·수도요금·관리비·월세·임대료·난방비·통신비·인터넷요금·보험료.
+   - "supplies": 업무·소모품 — 문구·사무용품·복사·인쇄·제본·공구·자재·전기재료·비품·소모품.
+   - "other": 기타 — 위 어디에도 해당하지 않을 때.
+5. purpose: 구매한 대표 품목을 적는다. (예: "신쫄이사과, 티오피라떼", "아메리카노", "건전지")
+   - 품목이 여러 개면 쉼표(,)로 구분하고 대표 품목을 맨 앞에둔다.
+   - "점심 식사", "주유" 같은 사용 용도·설명이 아니라 영수증에 적힌 실제 상품명을 적는다.
+   - 품목이 없으면 ""로 적는다.
 
 사진이 흐리거나 기울어져 있어도 보이는 내용에서 가장 정확하게 판독하라. 결과는 반드시 지정한 JSON 스키마 형식 하나만 출력하라.`;
 }
@@ -132,7 +136,6 @@ interface NormalizedResult {
   amount: number;
   merchant_name: string;
   category: Category;
-  custom_category: string;
   purpose: string;
 }
 
@@ -216,16 +219,51 @@ function normalizeMerchantName(raw: unknown): string {
   return text.slice(0, 60);
 }
 
+/** 분류 키(동의어·옛 키 포함)를 고정 8종 중 하나로 정리한다. */
 function normalizeCategory(raw: unknown): Category {
   const key = String(raw ?? "").trim().toLowerCase();
   if ((CATEGORIES as readonly string[]).includes(key)) {
     return key as Category;
   }
-  if (key.includes("meal") || key.includes("food") || key.includes("식대") || key.includes("식사")) return "meal";
-  if (key.includes("snack") || key.includes("cafe") || key.includes("coffee") || key.includes("간식")) return "snack";
-  if (key.includes("transport") || key.includes("fuel") || key.includes("parking") || key.includes("교통")) return "transport";
-  if (key.includes("suppl") || key.includes("소모품") || key.includes("비품")) return "supplies";
-  if (key.includes("entertain") || key.includes("접대") || key.includes("오락")) return "entertainment";
+  if (
+    key.includes("meal") || key.includes("food") || key.includes("식대") ||
+    key.includes("식사") || key.includes("식비")
+  ) {
+    return "food";
+  }
+  if (
+    key.includes("snack") || key.includes("cafe") || key.includes("coffee") ||
+    key.includes("간식") || key.includes("카페")
+  ) {
+    return "snack";
+  }
+  if (
+    key.includes("transport") || key.includes("fuel") || key.includes("parking") ||
+    key.includes("교통") || key.includes("주유") || key.includes("주차")
+  ) {
+    return "transport";
+  }
+  if (key.includes("living") || key.includes("생활용품") || key.includes("생필품")) {
+    return "living";
+  }
+  if (
+    key.includes("health") || key.includes("의약") || key.includes("약국") ||
+    key.includes("건강")
+  ) {
+    return "health";
+  }
+  if (
+    key.includes("hous") || key.includes("utilit") || key.includes("주거") ||
+    key.includes("공과금") || key.includes("관리비")
+  ) {
+    return "housing";
+  }
+  if (
+    key.includes("suppl") || key.includes("소모품") || key.includes("비품") ||
+    key.includes("업무")
+  ) {
+    return "supplies";
+  }
   return "other";
 }
 
@@ -236,15 +274,12 @@ function normalizeText(raw: unknown, maxLength: number): string {
 }
 
 function normalizeResult(raw: Record<string, unknown>): NormalizedResult {
-  const category = normalizeCategory(raw.category);
-  const custom = category === "other" ? normalizeText(raw.custom_category, 20) : "";
   return {
     used_on: normalizeDate(raw.used_on),
     amount: normalizeAmount(raw.amount),
     merchant_name: normalizeMerchantName(raw.merchant_name),
-    category,
-    custom_category: custom,
-    purpose: normalizeText(raw.purpose, 80),
+    category: normalizeCategory(raw.category),
+    purpose: normalizeText(raw.purpose, 120),
   };
 }
 
@@ -285,12 +320,13 @@ serve(async (req: Request): Promise<Response> => {
     return new Response(null, { status: 204, headers: CORS_HEADERS });
   }
   if (req.method !== "POST") {
-    return errorResponse("허용되지 않는 요청 방식입니다.", 405);
+    return errorResponse("method_not_allowed", "허용되지 않는 요청 방식입니다.", 405);
   }
 
   const apiKey = Deno.env.get("GEMINI_API_KEY");
   if (!apiKey) {
     return errorResponse(
+      "server_not_configured",
       "AI 판독 서버 설정이 완료되지 않았습니다. 관리자에게 문의해 주세요.",
       500,
     );
@@ -300,11 +336,11 @@ serve(async (req: Request): Promise<Response> => {
   try {
     const parsed = await req.json();
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return errorResponse("요청 형식이 올바르지 않습니다.", 400);
+      return errorResponse("invalid_request", "요청 형식이 올바르지 않습니다.", 400);
     }
     payload = parsed as Record<string, unknown>;
   } catch {
-    return errorResponse("요청 본문을 읽지 못했습니다.", 400);
+    return errorResponse("invalid_body", "요청 본문을 읽지 못했습니다.", 400);
   }
 
   const rawBase64 = typeof payload.imageBase64 === "string"
@@ -312,14 +348,18 @@ serve(async (req: Request): Promise<Response> => {
     : "";
   const imageBase64 = rawBase64.replace(/^data:[^;]+;base64,/i, "").replace(/\s+/g, "");
   if (!imageBase64) {
-    return errorResponse("영수증 이미지가 없습니다. 사진을 다시 찍어 주세요.", 400);
+    return errorResponse("missing_image", "영수증 이미지가 없습니다. 사진을 다시 찍어 주세요.", 400);
   }
   if (imageBase64.length > 12_000_000) {
-    return errorResponse("영수증 이미지가 너무 큽니다. 사진을 다시 찍어 주세요.", 413);
+    return errorResponse("image_too_large", "영수증 이미지가 너무 큽니다. 사진을 다시 찍어 주세요.", 413);
   }
   const mimeType = normalizeMimeType(payload.mimeType);
   if (!mimeType) {
-    return errorResponse("지원하지 않는 이미지 형식입니다. JPEG 또는 PNG 사진을 보내 주세요.", 400);
+    return errorResponse(
+      "unsupported_mime",
+      "지원하지 않는 이미지 형식입니다. JPEG 또는 PNG 사진을 보내 주세요.",
+      400,
+    );
   }
 
   const requestBody = JSON.stringify({
@@ -362,49 +402,55 @@ serve(async (req: Request): Promise<Response> => {
       }
       lastStatus = response.status;
       const bodyText = await response.text();
-      console.error(`Gemini API 오류(${model}):`, lastStatus, bodyText);
+      console.error(`Gemini API error (${model}):`, lastStatus, bodyText);
       // 이미지 요청 자체가 잘못됐거나 인증 문제면 다른 모델로 재시도해도 소용없다.
       if (lastStatus === 400 || lastStatus === 401 || lastStatus === 403) {
         break;
       }
     } catch (error) {
       lastStatus = 0;
-      console.error(`Gemini 요청 네트워크 오류(${model}):`, error);
+      console.error(`Gemini request network error (${model}):`, error);
     }
   }
 
   if (!geminiResponse) {
     if (lastStatus === 400) {
       return errorResponse(
+        "image_unreadable",
         "영수증 이미지를 판독할 수 없습니다. 사진을 다시 찍어 주세요.",
         400,
       );
     }
     if (lastStatus === 401 || lastStatus === 403) {
       return errorResponse(
+        "server_config_problem",
         "AI 판독 서비스 설정에 문제가 있습니다. 관리자에게 문의해 주세요.",
         502,
       );
     }
     if (lastStatus === 429) {
       return errorResponse(
+        "too_many_requests",
         "AI 판독 요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.",
         429,
       );
     }
     if (lastStatus === 503 || lastStatus === 500) {
       return errorResponse(
+        "server_busy",
         "AI 판독 서버가 혼잡합니다. 잠시 후 다시 시도해 주세요.",
         503,
       );
     }
     if (lastStatus === 0) {
       return errorResponse(
+        "server_unreachable",
         "AI 판독 서버에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.",
         502,
       );
     }
     return errorResponse(
+      "scan_error",
       "AI 정밀 판독 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.",
       502,
     );
@@ -414,8 +460,9 @@ serve(async (req: Request): Promise<Response> => {
   try {
     geminiJson = await geminiResponse.json();
   } catch (error) {
-    console.error("Gemini 응답 JSON 파싱 오류:", error);
+    console.error("Gemini response JSON parse error:", error);
     return errorResponse(
+      "result_unreadable",
       "AI 판독 결과를 읽지 못했습니다. 잠시 후 다시 시도해 주세요.",
       502,
     );
@@ -428,8 +475,9 @@ serve(async (req: Request): Promise<Response> => {
   const text = parts.map((part) => part.text ?? "").join("").trim();
   if (!text) {
     const blockReason = String(geminiJson.promptFeedback ?? "");
-    console.error("Gemini 응답에 판독 텍스트가 없습니다:", blockReason);
+    console.error("Gemini response has no text:", blockReason);
     return errorResponse(
+      "no_text",
       "영수증을 판독하지 못했습니다. 사진을 밝게 다시 찍어 주세요.",
       422,
     );
@@ -437,8 +485,9 @@ serve(async (req: Request): Promise<Response> => {
 
   const parsed = extractJsonObject(text);
   if (!parsed) {
-    console.error("Gemini 응답이 JSON이 아닙니다:", text.slice(0, 500));
+    console.error("Gemini response is not JSON:", text.slice(0, 500));
     return errorResponse(
+      "result_invalid",
       "AI 판독 결과를 정리하지 못했습니다. 잠시 후 다시 시도해 주세요.",
       502,
     );

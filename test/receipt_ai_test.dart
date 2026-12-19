@@ -15,22 +15,20 @@ void main() {
         'used_on': '2026-12-18',
         'amount': 18000,
         'merchant_name': '알콩달콩순두부',
-        'category': 'meal',
-        'custom_category': '',
+        'category': 'food',
         'purpose': '점심 식사 (순두부)',
       });
       expect(result, isNotNull);
       expect(result!.usedOn, '2026-12-18');
       expect(result.amount, 18000);
       expect(result.merchantName, '알콩달콩순두부');
-      expect(result.category, 'meal');
-      expect(result.customCategory, '');
+      expect(result.category, 'food');
       expect(result.purpose, '점심 식사 (순두부)');
     });
 
     test('코드블록으로 감싼 JSON 문자열도 해석한다', () {
       final result = parseReceiptAiResponse(
-        '```json\n{"used_on":"2026-12-18","amount":"18,000원","merchant_name":"CU 편의점","category":"snack","custom_category":"","purpose":"아메리카노"}\n```',
+        '```json\n{"used_on":"2026-12-18","amount":"18,000원","merchant_name":"CU 편의점","category":"snack","purpose":"아메리카노"}\n```',
       );
       expect(result, isNotNull);
       expect(result!.amount, 18000);
@@ -46,16 +44,17 @@ void main() {
       expect(normalizeAiDate('날짜없음'), '');
     });
 
-    test('other가 아니면 custom_category는 비우고, other이면 유지한다', () {
+    test('옛 서버의 custom_category가 와도 깨지지 않는다', () {
       final meal = parseReceiptAiResponse({
         'used_on': '2026-12-18',
         'amount': 18000,
         'merchant_name': '순두부',
-        'category': 'meal',
+        'category': 'food',
         'custom_category': '약국',
         'purpose': '점심',
       });
-      expect(meal!.customCategory, '');
+      expect(meal!.category, 'food');
+      expect(meal.customCategory, '');
 
       final other = parseReceiptAiResponse({
         'used_on': '2026-12-18',
@@ -69,10 +68,29 @@ void main() {
       expect(other.customCategory, '약국');
     });
 
-    test('알 수 없는 분류는 other로, 동의어는 알맞은 키로 정리한다', () {
+    test('8개 분류 키와 동의어·옛 키를 알맞게 정리한다', () {
+      expect(receiptAiCategories, [
+        'food',
+        'snack',
+        'transport',
+        'living',
+        'health',
+        'housing',
+        'supplies',
+        'other',
+      ]);
+      for (final key in receiptAiCategories) {
+        expect(normalizeAiCategory(key), key);
+      }
+      expect(normalizeAiCategory('meal'), 'food');
       expect(normalizeAiCategory('cafe'), 'snack');
       expect(normalizeAiCategory('coffee'), 'snack');
+      expect(normalizeAiCategory('fuel'), 'transport');
+      expect(normalizeAiCategory('parking'), 'transport');
       expect(normalizeAiCategory('supplies'), 'supplies');
+      expect(normalizeAiCategory('생활용품'), 'living');
+      expect(normalizeAiCategory('약국'), 'health');
+      expect(normalizeAiCategory('공과금'), 'housing');
       expect(normalizeAiCategory('알수없음'), 'other');
       expect(normalizeAiCategory(null), 'other');
     });
@@ -87,7 +105,6 @@ void main() {
           'amount': 0,
           'merchant_name': '',
           'category': 'other',
-          'custom_category': '',
           'purpose': '',
         }),
         isNull,
@@ -96,47 +113,23 @@ void main() {
   });
 
   group('mapAiCategoryToApp', () {
-    test('meal·snack은 앱 분류로 그대로 옮긴다', () {
-      expect(mapAiCategoryToApp(aiCategory: 'meal').category, 'meal');
+    test('8개 분류를 앱 분류 키로 1:1 매핑한다', () {
+      expect(mapAiCategoryToApp(aiCategory: 'food').category, 'food');
       expect(mapAiCategoryToApp(aiCategory: 'snack').category, 'snack');
+      expect(mapAiCategoryToApp(aiCategory: 'transport', purpose: '주유 (휘발유)').category, 'transport');
+      expect(mapAiCategoryToApp(aiCategory: 'transport', purpose: '주차비').category, 'transport');
+      expect(mapAiCategoryToApp(aiCategory: 'living').category, 'living');
+      expect(mapAiCategoryToApp(aiCategory: 'health').category, 'health');
+      expect(mapAiCategoryToApp(aiCategory: 'housing').category, 'housing');
+      expect(mapAiCategoryToApp(aiCategory: 'supplies', purpose: '문구 구입').category, 'supplies');
+      expect(mapAiCategoryToApp(aiCategory: 'other').category, 'other');
     });
 
-    test('transport는 주유·주차 문구에 따라 fuel·parking, 아니면 기타(교통)로 옮긴다', () {
-      final fuel = mapAiCategoryToApp(aiCategory: 'transport', purpose: '주유 (휘발유)');
-      expect(fuel.category, 'fuel');
-      expect(fuel.directCategory, '');
-
-      final parking = mapAiCategoryToApp(aiCategory: 'transport', purpose: '주차비');
-      expect(parking.category, 'parking');
-      expect(parking.directCategory, '');
-
-      final taxi = mapAiCategoryToApp(aiCategory: 'transport', purpose: '택시비');
-      expect(taxi.category, 'other');
-      expect(taxi.directCategory, '교통');
-    });
-
-    test('supplies·entertainment는 기타와 직접 분류명으로 옮긴다', () {
-      final supplies = mapAiCategoryToApp(aiCategory: 'supplies', purpose: '문구 구입');
-      expect(supplies.category, 'other');
-      expect(supplies.directCategory, '소모품');
-
-      final entertainment = mapAiCategoryToApp(aiCategory: 'entertainment', purpose: '영화 관람');
-      expect(entertainment.category, 'other');
-      expect(entertainment.directCategory, '접대·오락');
-    });
-
-    test('other는 AI가 준 직접 분류명을 사용하고 없으면 비워 둔다', () {
-      final pharmacy = mapAiCategoryToApp(
-        aiCategory: 'other',
-        customCategory: '약국',
-        purpose: '감기약',
-      );
-      expect(pharmacy.category, 'other');
-      expect(pharmacy.directCategory, '약국');
-
-      final blank = mapAiCategoryToApp(aiCategory: 'other', customCategory: '', purpose: '기타');
-      expect(blank.category, 'other');
-      expect(blank.directCategory, '');
+    test('옛 서버 분류(meal·fuel·parking·entertainment)도 8개 키로 옮긴다', () {
+      expect(mapAiCategoryToApp(aiCategory: 'meal').category, 'food');
+      expect(mapAiCategoryToApp(aiCategory: 'fuel', purpose: '주유').category, 'transport');
+      expect(mapAiCategoryToApp(aiCategory: 'parking', purpose: '주차').category, 'transport');
+      expect(mapAiCategoryToApp(aiCategory: 'entertainment', purpose: '영화').category, 'other');
     });
   });
 
@@ -181,8 +174,7 @@ void main() {
             'used_on': '2026-12-18',
             'amount': 18000,
             'merchant_name': '알콩달콩순두부',
-            'category': 'meal',
-            'custom_category': '',
+            'category': 'food',
             'purpose': '점심 식사 (순두부)',
           };
         },
@@ -193,7 +185,7 @@ void main() {
       expect(base64Decode(sent!['imageBase64'] as String), isNotEmpty);
       expect(result.amount, 18000);
       expect(result.merchantName, '알콩달콩순두부');
-      expect(result.category, 'meal');
+      expect(result.category, 'food');
     });
 
     test('서버가 한국어 에러 메시지를 주면 그 메시지로 실패한다', () async {
@@ -236,7 +228,6 @@ void main() {
         amount: 5000,
         merchantName: '테스트 매장',
         category: 'snack',
-        customCategory: '',
         purpose: '커피',
       );
       final result = await ReceiptAiService.analyzeFile(

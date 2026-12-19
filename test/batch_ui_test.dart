@@ -441,7 +441,7 @@ void main() {
       await _openEntry(tester, images: () => _xfiles(3));
       await _tapLoadPhotos(tester);
       for (final number in [1, 2, 3]) {
-        await tester.enterText(_fieldIn(number, '사용 용도'), '$number번 점심');
+        await tester.enterText(_fieldIn(number, '품목'), '$number번 점심');
       }
       // 3번 카드만 이번 달(2026-12)이 아닌 날짜로 바꾼다.
       await tester.enterText(_fieldIn(3, '사용 월 / 일'), '2025-10-03');

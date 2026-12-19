@@ -79,9 +79,12 @@ void main() {
     expect(find.text('연결된 영수증 사진이 없습니다.'), findsOneWidget);
     expect(find.text('12,000'), findsOneWidget);
     expect(find.text('OO약국'), findsOneWidget);
-    expect(find.text('약국'), findsOneWidget);
     expect(find.text('감기약'), findsOneWidget);
-    expect(find.textContaining('기타 지출 종류 (직접 입력)'), findsOneWidget);
+    // 옛 직접 분류 접두어([직접분류] 약국 | 감기약)는 품목 '감기약'만 남고 분류 UI는 고정 8종 칩이다.
+    expect(find.text('약국'), findsNothing);
+    expect(find.textContaining('기타 지출 종류 (직접 입력)'), findsNothing);
+    expect(find.byType(ChoiceChip), findsNWidgets(8));
+    expect(tester.widget<ChoiceChip>(find.byKey(const ValueKey('category-chip-other'))).selected, isTrue);
     expect(find.textContaining('사용 장소'), findsNothing);
     expect(find.textContaining('비고'), findsNothing);
     expect(find.text('수정 저장'), findsOneWidget);
@@ -114,6 +117,8 @@ void main() {
     expect(find.text('부산 사상구'), findsOneWidget);
     expect(find.text('현장 대응'), findsOneWidget);
     expect(find.textContaining('기타 지출 종류 (직접 입력)'), findsNothing);
+    expect(find.byType(ChoiceChip), findsNWidgets(8));
+    expect(tester.widget<ChoiceChip>(find.byKey(const ValueKey('category-chip-food'))).selected, isTrue);
   });
 
   testWidgets('삭제 버튼은 한국어 확인 대화상자를 열고 취소하면 닫힌다', (tester) async {

@@ -12,9 +12,10 @@ import 'package:flutter/foundation.dart';
 import 'package:image/image.dart' as img;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'app_strings.dart';
 import 'receipt_ai.dart';
 
-/// AI 정밀 판독 실패 시 사용자에게 보여 줄 한국어 메시지를 담은 예외.
+/// AI 정밀 판독 실패 시 사용자에게 보여 줄 현재 언어 메시지를 담은 예외.
 class ReceiptAiException implements Exception {
   const ReceiptAiException(this.message);
   final String message;
@@ -44,7 +45,7 @@ Uint8List compressReceiptJpeg(Uint8List bytes) {
     }
     return img.encodeJpg(image, quality: receiptAiJpegQuality);
   } catch (error) {
-    debugPrint('영수증 이미지 압축 오류: $error');
+    debugPrint('Receipt image compression error: $error');
     return bytes;
   }
 }
@@ -70,20 +71,23 @@ class ReceiptAiService {
   static Future<ReceiptAiResult> analyzeFile(
     File file, {
     required Future<dynamic> Function(Map<String, dynamic> body) invoke,
+    AppLanguage language = AppLanguage.ko,
   }) async {
     final override = analyzeOverride;
     if (override != null) return override();
     final bytes = await file.readAsBytes();
-    return analyzeBytes(bytes, invoke: invoke);
+    return analyzeBytes(bytes, invoke: invoke, language: language);
   }
 
   /// 영수증 이미지 바이트를 압축해 Edge Function으로 보내고 결과를 해석한다.
   static Future<ReceiptAiResult> analyzeBytes(
     Uint8List bytes, {
     required Future<dynamic> Function(Map<String, dynamic> body) invoke,
+    AppLanguage language = AppLanguage.ko,
   }) async {
+    final s = AppStrings(language);
     if (bytes.isEmpty) {
-      throw const ReceiptAiException('영수증 사진이 비어 있습니다. 사진을 다시 찍어 주세요.');
+      throw ReceiptAiException(s['aiEmptyPhoto']);
     }
     // 큰 이미지 디코딩으로 화면이 멈추지 않도록 백그라운드 isolate에서 압축한다.
     Uint8List jpegBytes;
@@ -98,22 +102,29 @@ class ReceiptAiService {
       final invoker = invokeOverride ?? invoke;
       data = await invoker(body);
     } on FunctionException catch (error) {
-      throw ReceiptAiException(messageFromFunctionException(error));
+      throw ReceiptAiException(messageFromFunctionException(error, language: language));
     } on ReceiptAiException {
       rethrow;
     } catch (error) {
-      debugPrint('AI 정밀 판독 호출 오류: $error');
-      throw const ReceiptAiException('AI 정밀 판독 서버에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.');
+      debugPrint('AI scan invoke error: $error');
+      throw ReceiptAiException(s['aiConnectionFailed']);
     }
     final result = parseReceiptAiResponse(data);
     if (result == null) {
-      throw const ReceiptAiException('AI 판독 결과를 읽지 못했습니다. 잠시 후 다시 시도해 주세요.');
+      throw ReceiptAiException(s['aiResultParseFailed']);
     }
     return result;
   }
 
-  /// Edge Function 오류 응답에서 한국어 안내 메시지를 뽑아 낸다.
-  static String messageFromFunctionException(FunctionException error) {
+  /// Edge Function 오류 응답에서 현재 언어 안내 메시지를 뽑아 낸다.
+  ///
+  /// 서버가 `error.code`를 주면 앱 사전의 `serverError_<code>` 문구를 우선 쓰고,
+  /// 없으면 서버가 준 `error` 문구를 그대로 쓴다.
+  static String messageFromFunctionException(
+    FunctionException error, {
+    AppLanguage language = AppLanguage.ko,
+  }) {
+    final s = AppStrings(language);
     dynamic details = error.details;
     if (details is String) {
       try {
@@ -122,22 +133,29 @@ class ReceiptAiService {
         // JSON이 아니면 상태 코드로만 안내한다.
       }
     }
-    if (details is Map && details['error'] is String) {
-      final message = (details['error'] as String).trim();
-      if (message.isNotEmpty) return message;
+    if (details is Map) {
+      final code = details['code'];
+      if (code is String && code.trim().isNotEmpty) {
+        final key = 'serverError_${code.trim()}';
+        if (s.has(key)) return s[key];
+      }
+      final message = details['error'];
+      if (message is String && message.trim().isNotEmpty) {
+        return message.trim();
+      }
     }
     if (error.status == 0) {
-      return '네트워크 연결을 확인해 주세요.';
+      return s['errNetwork'];
     }
     if (error.status == 404) {
-      return 'AI 정밀 판독 기능이 아직 준비되지 않았습니다. 잠시 후 다시 시도해 주세요.';
+      return s['aiNotReady'];
     }
     if (error.status == 401 || error.status == 403) {
-      return 'AI 정밀 판독 권한을 확인하지 못했습니다. 앱을 다시 실행한 뒤 시도해 주세요.';
+      return s['aiPermissionFailed'];
     }
     if (error.status == 429) {
-      return 'AI 판독 요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.';
+      return s['aiTooMany'];
     }
-    return 'AI 정밀 판독에 실패했습니다. 잠시 후 다시 시도해 주세요.';
+    return s['aiFailed'];
   }
 }

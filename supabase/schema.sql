@@ -23,12 +23,13 @@ create table if not exists public.expenses (
   used_on date not null,
   amount bigint not null check (amount >= 0),
   merchant_name text,
-  -- 사용 용도는 선택 입력이라 비어 있으면 빈 문자열 ''을 저장한다.
+  -- 품목(선택 입력)이라 비어 있으면 빈 문자열 ''을 저장한다.
   purpose text not null default '',
   place text,
   memo text,
+  -- 지출 종류는 고정 8종(food/snack/transport/living/health/housing/supplies/other)만 쓴다.
   category text not null default 'other'
-    check (category in ('meal','snack','fuel','parking','other')),
+    check (category in ('food','snack','transport','living','health','housing','supplies','other')),
   category_source text not null default 'manual',
   is_confirmed boolean not null default false,
   created_at timestamptz not null default now(),
@@ -36,7 +37,7 @@ create table if not exists public.expenses (
   check (expense_type = 'company' or (place is null and memo is null))
 );
 
--- 이미 만든 테이블에도 사용 용도 기본값('')을 맞춰 빈 용도를 안전하게 저장할 수 있게 한다.
+-- 이미 만든 테이블에도 품목 기본값('')을 맞춰 빈 품목을 안전하게 저장할 수 있게 한다.
 alter table public.expenses alter column purpose set default '';
 
 create index if not exists expenses_user_date_idx on public.expenses(user_id, used_on desc);

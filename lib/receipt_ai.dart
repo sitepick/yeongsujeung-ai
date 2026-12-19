@@ -1,9 +1,12 @@
 /// Gemini 영수증 정밀 판독(Edge Function `analyze-receipt`) 응답을 해석하고
-/// 앱의 기존 지출 분류(meal/snack/fuel/parking/other)로 바꾸는 순수 Dart 도우미.
+/// 앱의 고정 8개 지출 종류(food/snack/transport/living/health/housing/supplies/other)로
+/// 정리하는 순수 Dart 도우미.
 /// Flutter 플러그인에 의존하지 않으므로 단위 테스트(test/receipt_ai_test.dart)로 검증한다.
 library;
 
 import 'dart:convert';
+
+import 'app_strings.dart';
 
 /// Edge Function이 돌려주는 정밀 판독 결과.
 class ReceiptAiResult {
@@ -12,7 +15,7 @@ class ReceiptAiResult {
     required this.amount,
     required this.merchantName,
     required this.category,
-    required this.customCategory,
+    this.customCategory = '',
     required this.purpose,
   });
 
@@ -25,13 +28,14 @@ class ReceiptAiResult {
   /// 실제 매장/상호명. 판독하지 못했으면 빈 문자열.
   final String merchantName;
 
-  /// 서버 분류 키 6종 중 하나: meal, snack, transport, supplies, entertainment, other.
+  /// 지출 종류 8개 키 중 하나:
+  /// food, snack, transport, living, health, housing, supplies, other.
   final String category;
 
-  /// category가 other일 때의 짧은 한국어 분류명. 아니면 빈 문자열.
+  /// 옛 버전 응답과의 하위 호환용 필드. 새 서버는 보내지 않으며 화면에서 쓰지 않는다.
   final String customCategory;
 
-  /// 대표 품목/용도 1줄 요약.
+  /// 구매한 대표 품목(1줄 요약, 여러 품목이면 쉼표 등으로 나뉠 수 있음).
   final String purpose;
 
   bool get hasAnything =>
@@ -43,35 +47,34 @@ class ReceiptAiResult {
       customCategory.isNotEmpty;
 }
 
-/// 서버가 사용하는 6개 지출 분류 키.
+/// 서버가 사용하는 8개 지출 분류 키.
 const List<String> receiptAiCategories = [
-  'meal',
+  'food',
   'snack',
   'transport',
+  'living',
+  'health',
+  'housing',
   'supplies',
-  'entertainment',
   'other',
 ];
 
-/// 6개 지출 분류 키의 한국어 이름(안내·직접 분류 기본값용).
-const Map<String, String> receiptAiCategoryLabels = {
-  'meal': '식대',
-  'snack': '간식',
-  'transport': '교통·차량',
-  'supplies': '소모품·비품',
-  'entertainment': '접대·오락',
-  'other': '기타',
+/// 8개 지출 분류 키의 한국어 이름(기본값).
+Map<String, String> get receiptAiCategoryLabels => {
+  for (final key in receiptAiCategories) key: AppStrings.korean['category_$key'],
 };
 
-/// 앱의 expenses.category 값(meal/snack/fuel/parking/other)과 기타 직접 분류명.
+/// 8개 지출 분류 키의 언어별 이름.
+Map<String, String> receiptAiCategoryLabelsFor(AppLanguage language) => {
+  for (final key in receiptAiCategories) key: AppStrings(language)['category_$key'],
+};
+
+/// Gemini 분류 결과를 앱 지출 종류 키로 옮긴 결과.
 class AiCategoryMapping {
-  const AiCategoryMapping({required this.category, required this.directCategory});
+  const AiCategoryMapping({required this.category});
 
-  /// 앱 DB·화면이 쓰는 5개 분류 중 하나.
+  /// 앱 DB·화면이 쓰는 8개 분류 중 하나.
   final String category;
-
-  /// category가 other일 때 '기타 지출 종류 (직접 입력)' 칸에 채울 값.
-  final String directCategory;
 }
 
 String _stripCodeFence(String text) {
@@ -106,16 +109,15 @@ ReceiptAiResult? parseReceiptAiResponse(dynamic data) {
   final amount = normalizeAiAmount(map['amount']);
   final merchant = _cleanLine(map['merchant_name']?.toString(), 60);
   final category = normalizeAiCategory(map['category']?.toString());
-  var custom = _cleanLine(map['custom_category']?.toString(), 20);
-  if (category != 'other') custom = '';
-  final purpose = _cleanLine(map['purpose']?.toString(), 80);
+  final custom = _cleanLine(map['custom_category']?.toString(), 20);
+  final purpose = _cleanLine(map['purpose']?.toString(), 120);
 
   final result = ReceiptAiResult(
     usedOn: usedOn,
     amount: amount,
     merchantName: merchant,
     category: category,
-    customCategory: custom,
+    customCategory: category == 'other' ? custom : '',
     purpose: purpose,
   );
   return result.hasAnything ? result : null;
@@ -184,67 +186,63 @@ int normalizeAiAmount(dynamic value) {
   return 0;
 }
 
-/// 서버 분류 키를 6개 키 중 하나로 정리한다.
+/// 서버 분류 키(또는 동의어·옛 키)를 8개 키 중 하나로 정리한다.
+/// 옛 키 meal→food, fuel/parking→transport 로 이관한다.
 String normalizeAiCategory(String? raw) {
   final key = (raw ?? '').trim().toLowerCase();
   if (receiptAiCategories.contains(key)) return key;
-  if (key.contains('meal') || key.contains('food') || key.contains('식대') || key.contains('식사')) {
-    return 'meal';
+  if (key.contains('meal') ||
+      key.contains('food') ||
+      key.contains('식대') ||
+      key.contains('식사') ||
+      key.contains('식비')) {
+    return 'food';
   }
-  if (key.contains('snack') || key.contains('cafe') || key.contains('coffee') || key.contains('간식')) {
+  if (key.contains('snack') ||
+      key.contains('cafe') ||
+      key.contains('coffee') ||
+      key.contains('간식') ||
+      key.contains('카페')) {
     return 'snack';
   }
-  if (key.contains('transport') || key.contains('fuel') || key.contains('parking') || key.contains('교통')) {
+  if (key.contains('transport') ||
+      key.contains('fuel') ||
+      key.contains('parking') ||
+      key.contains('교통') ||
+      key.contains('주유') ||
+      key.contains('주차')) {
     return 'transport';
   }
-  if (key.contains('suppl') || key.contains('소모품') || key.contains('비품')) {
-    return 'supplies';
+  if (key.contains('living') || key.contains('생활용품') || key.contains('생필품')) {
+    return 'living';
   }
-  if (key.contains('entertain') || key.contains('접대') || key.contains('오락')) {
-    return 'entertainment';
+  if (key.contains('health') ||
+      key.contains('의약') ||
+      key.contains('약국') ||
+      key.contains('건강')) {
+    return 'health';
+  }
+  if (key.contains('hous') ||
+      key.contains('utilit') ||
+      key.contains('주거') ||
+      key.contains('공과금') ||
+      key.contains('관리비')) {
+    return 'housing';
+  }
+  if (key.contains('suppl') ||
+      key.contains('소모품') ||
+      key.contains('비품') ||
+      key.contains('업무')) {
+    return 'supplies';
   }
   return 'other';
 }
 
-/// Gemini의 6개 분류를 앱의 기존 5개 분류(meal/snack/fuel/parking/other)로 옮긴다.
-/// 교통은 주유·주차 문구가 있으면 각각 fuel·parking으로, 아니면 기타(직접 분류)로 보낸다.
+/// Gemini의 분류를 앱의 고정 8개 분류로 옮긴다(1:1 매핑).
 AiCategoryMapping mapAiCategoryToApp({
   required String aiCategory,
   String customCategory = '',
   String purpose = '',
 }) {
-  final category = normalizeAiCategory(aiCategory);
-  final custom = customCategory.trim();
-  final text = '$custom $purpose';
-
-  switch (category) {
-    case 'meal':
-      return const AiCategoryMapping(category: 'meal', directCategory: '');
-    case 'snack':
-      return const AiCategoryMapping(category: 'snack', directCategory: '');
-    case 'transport':
-      if (RegExp(r'주유|주유소|휘발유|경유|등유|LPG|충전소|기름', caseSensitive: false).hasMatch(text)) {
-        return const AiCategoryMapping(category: 'fuel', directCategory: '');
-      }
-      if (RegExp(r'주차|주차장|주차비|정산소').hasMatch(text)) {
-        return const AiCategoryMapping(category: 'parking', directCategory: '');
-      }
-      return AiCategoryMapping(
-        category: 'other',
-        directCategory: custom.isNotEmpty ? custom : '교통',
-      );
-    case 'supplies':
-      return AiCategoryMapping(
-        category: 'other',
-        directCategory: custom.isNotEmpty ? custom : '소모품',
-      );
-    case 'entertainment':
-      return AiCategoryMapping(
-        category: 'other',
-        directCategory: custom.isNotEmpty ? custom : '접대·오락',
-      );
-    case 'other':
-    default:
-      return AiCategoryMapping(category: 'other', directCategory: custom);
-  }
+  return AiCategoryMapping(category: normalizeAiCategory(aiCategory));
 }

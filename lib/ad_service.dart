@@ -114,7 +114,7 @@ class AdService {
       _initialized = true;
       preloadRewardedAd();
     } catch (error) {
-      debugPrint('AdMob 초기화 오류: $error');
+      debugPrint('AdMob init error: $error');
     } finally {
       _initializing = null;
     }
@@ -137,19 +137,19 @@ class AdService {
           onAdLoaded: (ad) {
             _loadingRewarded = false;
             _rewardedAd = ad;
-            debugPrint('보상형 광고 준비 완료');
+            debugPrint('Rewarded ad ready');
             _notifyRewardWaiters(true);
           },
           onAdFailedToLoad: (error) {
             _loadingRewarded = false;
-            debugPrint('보상형 광고 로드 실패: ${error.code} ${error.message}');
+            debugPrint('Rewarded ad load failed: ${error.code} ${error.message}');
             _notifyRewardWaiters(false);
           },
         ),
       );
     } catch (error) {
       _loadingRewarded = false;
-      debugPrint('보상형 광고 로드 오류: $error');
+      debugPrint('Rewarded ad load error: $error');
       _notifyRewardWaiters(false);
     }
   }
@@ -202,7 +202,7 @@ class AdService {
 
     ad.fullScreenContentCallback = FullScreenContentCallback<RewardedAd>(
       onAdShowedFullScreenContent: (ad) {
-        debugPrint('보상형 광고 표시');
+        debugPrint('Rewarded ad shown');
       },
       onAdDismissedFullScreenContent: (ad) {
         ad.dispose();
@@ -210,7 +210,7 @@ class AdService {
         preloadRewardedAd();
       },
       onAdFailedToShowFullScreenContent: (ad, error) {
-        debugPrint('보상형 광고 표시 실패: ${error.code} ${error.message}');
+        debugPrint('Rewarded ad show failed: ${error.code} ${error.message}');
         ad.dispose();
         finish(RewardedAdResult.unavailable);
         preloadRewardedAd();
@@ -221,11 +221,11 @@ class AdService {
       await ad.show(
         onUserEarnedReward: (ad, reward) {
           earned = true;
-          debugPrint('보상형 광고 시청 완료: ${reward.amount} ${reward.type}');
+          debugPrint('Rewarded ad completed: ${reward.amount} ${reward.type}');
         },
       );
     } catch (error) {
-      debugPrint('보상형 광고 표시 오류: $error');
+      debugPrint('Rewarded ad show error: $error');
       try {
         ad.dispose();
       } catch (_) {}
@@ -291,7 +291,7 @@ class _AdBannerWidgetState extends State<AdBannerWidget> {
           },
           onAdFailedToLoad: (ad, error) {
             _loading = false;
-            debugPrint('배너 광고 로드 실패: ${error.code} ${error.message}');
+            debugPrint('Banner ad load failed: ${error.code} ${error.message}');
             ad.dispose();
             _loadingBanner = null;
           },
@@ -301,7 +301,7 @@ class _AdBannerWidgetState extends State<AdBannerWidget> {
       await banner.load();
     } catch (error) {
       _loading = false;
-      debugPrint('배너 광고 로드 오류: $error');
+      debugPrint('Banner ad load error: $error');
       _loadingBanner?.dispose();
       _loadingBanner = null;
     }
