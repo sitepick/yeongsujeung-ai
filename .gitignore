@@ -12,6 +12,8 @@ build/
 android/.gradle/
 android/local.properties
 android/key.properties
+android/keystore/
 *.jks
 *.keystore
+*.p12
 supabase/.temp/
