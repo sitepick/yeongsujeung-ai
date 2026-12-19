@@ -17,22 +17,42 @@ import 'package:flutter/material.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
 
 // ---------------------------------------------------------------------------
-// 광고 단위 ID
+// 광고 단위 ID (빌드 모드 자동 분기)
 //
-// 아래 두 값은 Google 공식 Android 테스트 광고 ID다.
-// 출시 전에 본인 AdMob 콘솔(https://admob.google.com)에서 만든 실제 광고 단위 ID로
-// 아래 두 상수만 교체하면 된다.
-//   - 배너 광고:   kAdMobBannerUnitId
-//   - 보상형 광고: kAdMobRewardedUnitId
-// App ID는 android/app/src/main/AndroidManifest.xml의
-// com.google.android.gms.ads.APPLICATION_ID meta-data 값을 함께 교체한다.
+// - 릴리즈 빌드(kReleaseMode, Play Store 배포용): 실제 AdMob 광고 단위 ID 사용
+// - 디버그·프로파일 빌드(kDebugMode / kProfileMode, flutter test 포함):
+//   Google 공식 Android 테스트 광고 단위 ID 사용
+//
+// 테스트 빌드에서 실제 광고를 누르면 부정 클릭으로 AdMob 계정이 정지될 수 있으므로
+// 릴리즈 빌드가 아니면 절대 실제 ID를 사용하지 않는다.
+//
+// App ID(AndroidManifest.xml의 com.google.android.gms.ads.APPLICATION_ID)도
+// android/app/build.gradle.kts의 manifestPlaceholders에서 같은 규칙으로 분기한다.
+//   - debug / profile: Google 테스트 App ID
+//   - release:         실제 AdMob App ID (ca-app-pub-1498809733418152~6210097693)
 // ---------------------------------------------------------------------------
 
-/// Google 공식 Android 테스트 배너 광고 단위 ID.
-const String kAdMobBannerUnitId = 'ca-app-pub-3940256099942544/6300978111';
+/// Google 공식 Android 테스트 배너 광고 단위 ID (디버그·프로파일 빌드용).
+const String kAdMobTestBannerUnitId = 'ca-app-pub-3940256099942544/6300978111';
 
-/// Google 공식 Android 테스트 보상형 광고 단위 ID.
-const String kAdMobRewardedUnitId = 'ca-app-pub-3940256099942544/5224354917';
+/// Google 공식 Android 테스트 보상형 광고 단위 ID (디버그·프로파일 빌드용).
+const String kAdMobTestRewardedUnitId = 'ca-app-pub-3940256099942544/5224354917';
+
+/// 실제 AdMob 배너 광고 단위 ID (`하단 배너`, 릴리즈 빌드 전용).
+const String kAdMobReleaseBannerUnitId = 'ca-app-pub-1498809733418152/1364965125';
+
+/// 실제 AdMob 보상형 광고 단위 ID (`AI 정밀 판독`, 릴리즈 빌드 전용).
+const String kAdMobReleaseRewardedUnitId = 'ca-app-pub-1498809733418152/6255852237';
+
+/// 현재 빌드 모드에 맞는 배너 광고 단위 ID.
+/// 릴리즈 빌드에서만 실제 ID를 쓰고, 디버그·프로파일 빌드에서는 테스트 ID를 쓴다.
+const String kAdMobBannerUnitId =
+    kReleaseMode ? kAdMobReleaseBannerUnitId : kAdMobTestBannerUnitId;
+
+/// 현재 빌드 모드에 맞는 보상형 광고 단위 ID.
+/// 릴리즈 빌드에서만 실제 ID를 쓰고, 디버그·프로파일 빌드에서는 테스트 ID를 쓴다.
+const String kAdMobRewardedUnitId =
+    kReleaseMode ? kAdMobReleaseRewardedUnitId : kAdMobTestRewardedUnitId;
 
 /// 보상형 광고 시청 결과.
 enum RewardedAdResult {

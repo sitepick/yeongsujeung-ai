@@ -19,7 +19,7 @@
 | AI 정밀 판독 UI | 구현 | `AI 정밀 판독` 버튼 + 결과 자동 채움 |
 | AI 정밀 판독 광고 시청 후 판독 | 구현 | `AI 정밀 판독` 누르면 확인 창 → 보상형 광고 1회 완주 시 선택한 1~5장을 바로 Gemini 정밀 판독(횟수 충전·차감 없음) |
 | 1~5장 일괄 선택·판독·저장 | 구현 | `pickMultiImage(limit: 5)`, 2장 이상이면 카드 목록, 빠른 판독 무료·AI 정밀 판독은 광고 완주 후 선택분 전체 판독, `N건 전체 저장` |
-| AdMob 광고 | 구현 | 보상형·배너 Google 공식 Android 테스트 ID 적용 |
+| AdMob 광고 | 구현 | 보상형·배너: 릴리즈 빌드만 실제 AdMob ID, 디버그·프로파일 빌드는 Google 공식 테스트 ID 자동 분기(`kReleaseMode` + `manifestPlaceholders`) |
 | 내역 수정/삭제 | 구현 | 상세 화면에서 수정·삭제, 사용 용도·사용 장소는 비워도 저장 가능 |
 | 영수증 이미지 조회/삭제 | 구현 | 상세 화면 미리보기·전체 화면 확대, 삭제 시 Storage 사진 정리 |
 | 기간 필터 | 구현 | 내역 화면 이번 달 / 지난달 / 전체 / 직접 선택 |
@@ -33,7 +33,7 @@
 3. 상호명 파서가 `영수증`·`고객용`·`매출전표`·`신용승인`·`TEL`·날짜/기호 줄을 건너뛰고 상호명 후보를 고르도록 개선했습니다.
 4. `analyze-receipt/index.ts`는 Gemini API(`x-goog-api-key` 헤더)를 호출하며, 2026-12 현재 `gemini-2.5-flash`가 신규 키에 제공되지 않아 `gemini-3.5-flash-lite` → `gemini-flash-latest` 순서로 재시도합니다.
 5. SQL 정책은 재실행 시 중복 정책 오류가 발생할 수 있으므로 실행 이력을 확인해야 합니다.
-6. AdMob은 Google 공식 테스트 ID를 사용합니다. 출시 전 `lib/ad_service.dart`와 `AndroidManifest.xml`의 ID를 본인 AdMob ID로 교체해야 합니다.
+6. AdMob ID는 빌드 모드에 따라 자동 분기합니다. `lib/ad_service.dart`는 `kReleaseMode`일 때만 실제 광고 단위 ID를 사용하고, `AndroidManifest.xml`의 `${admobApplicationId}`는 `android/app/build.gradle.kts`의 `manifestPlaceholders`로 debug/profile=Google 테스트 App ID, release=실제 AdMob App ID로 채웁니다.
 
 ## APK 빌드 가능 조건
 - Flutter SDK 설치

@@ -14,7 +14,7 @@
 - 사진 선택 시 온디바이스 `빠른 판독`(무료) 자동 실행 + `AI 정밀 판독` 버튼(Gemini 정밀 판독)
 - AI 정밀 판독: 버튼을 누르면 확인 창이 뜨고, 보상형 광고를 끝까지 1회 시청하면 현재 선택한 영수증(1~5장)을 바로 Gemini로 정밀 판독(횟수 충전·차감 없음)
 - 사진을 한 번에 **1~5장** 골라 일괄 판독·일괄 저장: 2장 이상이면 카드 목록으로 바뀌고, 무료 빠른 판독은 광고 없이, AI 정밀 판독은 광고 1회 완주 후 선택한 사진 전체를 판독
-- AdMob 보상형 광고 + 내비게이션 바 위 배너 광고(Google 공식 Android 테스트 ID 적용)
+- AdMob 보상형 광고 + 내비게이션 바 위 배너 광고(릴리즈 빌드는 실제 AdMob ID, 디버그·프로파일 빌드는 Google 공식 테스트 ID 자동 분기)
 - 판독 결과를 사용자가 수정한 뒤 저장(사용 용도·사용 장소는 선택 입력이라 비워도 저장 가능, 사용 월/일·금액은 필수)
 - 회사 지출에만 실제 사용 장소와 비고 입력
 - 지출 내역 기간 필터(이번 달 / 지난달 / 전체 / 직접 선택), 저장한 날짜가 이번 달이 아니면 내역 탭의 '전체' 또는 해당 월에서 확인하라는 안내
@@ -85,7 +85,7 @@ flutter run --dart-define=SUPABASE_URL=https://YOUR_PROJECT.supabase.co --dart-d
 - 날짜·금액·상호명 추출은 `lib/receipt_parser.dart`로 분리했습니다. 사업자번호·전화번호·카드번호·승인번호를 제외하고 금액 키워드(`합계`, `결제금액`, `총액`, `승인금액`, `받을금액` 등)를 우선 선택하며, 상호명은 영수증/고객용/매출전표/신용승인/TEL/날짜 줄을 건너뛰고 고릅니다. 실제 영수증 다양성에 따른 정확도 검증은 계속 필요합니다.
 - `schema.sql` 정책 생성문은 동일 SQL을 반복 실행할 때 이미 존재하는 정책 이름으로 오류가 날 수 있습니다. 최초 신규 프로젝트에 실행하거나, 재실행 전 기존 정책을 확인하세요.
 - `analyze-receipt` Edge Function은 `GEMINI_API_KEY` Secret을 사용해 Gemini API를 호출합니다(`x-goog-api-key` 헤더). 2026-12 현재 `gemini-2.5-flash`는 신규 키에 제공되지 않아 `gemini-3.5-flash-lite`를 기본으로, 실패 시 `gemini-flash-latest`로 재시도합니다.
-- AdMob은 Google 공식 Android 테스트 ID를 사용합니다. 출시 전 `lib/ad_service.dart`의 `kAdMobBannerUnitId`·`kAdMobRewardedUnitId`와 `AndroidManifest.xml`의 APPLICATION_ID meta-data를 본인 AdMob ID로 교체해야 합니다.
+- AdMob ID는 빌드 모드에 따라 자동 분기됩니다. `lib/ad_service.dart`의 `kAdMobBannerUnitId`·`kAdMobRewardedUnitId`는 `kReleaseMode`일 때만 실제 광고 단위 ID(`ca-app-pub-1498809733418152/1364965125`, `ca-app-pub-1498809733418152/6255852237`)를 쓰고, 디버그·프로파일 빌드와 `flutter test`에서는 Google 공식 테스트 ID를 씁니다. App ID(`AndroidManifest.xml`의 `${admobApplicationId}`)도 `android/app/build.gradle.kts`의 `manifestPlaceholders`로 debug/profile은 테스트 App ID, release는 실제 App ID(`ca-app-pub-1498809733418152~6210097693`)로 나뉩니다. 디버그 빌드에서 실제 광고를 누르면 부정 클릭으로 AdMob 계정이 정지될 수 있으니 테스트 ID 분기를 되돌리지 마세요.
 - 현재 프로젝트의 앱 버전은 개발 초기 버전 `0.1.0+1`입니다.
 
 ## APK 관련

@@ -28,6 +28,11 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+
+        // AdMob App ID 기본값: Google 공식 Android 테스트 App ID.
+        // debug / profile 빌드는 이 값을 쓰고(부정 클릭·AdMob 계정 정지 방지),
+        // release 빌드에서만 아래 buildTypes.release에서 실제 App ID로 덮어쓴다.
+        manifestPlaceholders["admobApplicationId"] = "ca-app-pub-3940256099942544~3347511713"
     }
 
     buildTypes {
@@ -36,6 +41,8 @@ android {
             // Signing with the debug keys for now, so `flutter run --release` works.
             signingConfig = signingConfigs.getByName("debug")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // 릴리즈 빌드(Play Store 배포용)에서만 실제 AdMob App ID를 사용한다.
+            manifestPlaceholders["admobApplicationId"] = "ca-app-pub-1498809733418152~6210097693"
         }
     }
 }
