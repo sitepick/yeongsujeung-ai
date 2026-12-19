@@ -62,8 +62,8 @@ jobs:
               if needle not in text:
                   idx = text.find('<application')
                   if idx == -1:
-                      sys.exit('AndroidManifest.xml: <application> 태그를 찾지 못했습니다.')
-                  text = text[:idx] + f'    <uses-permission android:name="{needle}" />\n' + text[idx:]
+                      sys.exit('AndroidManifest.xml:  태그를 찾지 못했습니다.')
+                  text = text[:idx] + f'    \n' + text[idx:]
           manifest.write_text(text, encoding='utf-8')
           print('--- AndroidManifest.xml ---')
           print(text)
@@ -103,14 +103,64 @@ jobs:
       - name: Run parser tests
         run: flutter test
 
+      - name: Configure fixed Android signing key
+        id: signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ANDROID_KEYSTORE_BASE64:-}" ] || [ -z "${ANDROID_KEYSTORE_PASSWORD:-}" ] || [ -z "${ANDROID_KEY_ALIAS:-}" ] || [ -z "${ANDROID_KEY_PASSWORD:-}" ]; then
+            echo "::warning::고정 서명 키 Secret(ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD)이 없어 임시 debug 키로 서명합니다."
+            echo "signed_with_fixed_key=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          umask 077
+          mkdir -p android/keystore
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/keystore/receipt-wallet.p12
+          {
+            echo "storeFile=$GITHUB_WORKSPACE/android/keystore/receipt-wallet.p12"
+            echo "storePassword=$ANDROID_KEYSTORE_PASSWORD"
+            echo "keyAlias=$ANDROID_KEY_ALIAS"
+            echo "keyPassword=$ANDROID_KEY_PASSWORD"
+          } > android/key.properties
+          echo "고정 서명 키스토어로 서명합니다."
+          echo "signed_with_fixed_key=true" >> "$GITHUB_OUTPUT"
+
       - name: Build debug APK
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: |
           flutter build apk --debug \
+            --build-number=${{ 1000 + github.run_number }} \
             --dart-define=SUPABASE_URL="${SUPABASE_URL}" \
             --dart-define=SUPABASE_ANON_KEY="${SUPABASE_ANON_KEY}"
+
+      - name: Verify fixed APK signature
+        if: steps.signing.outputs.signed_with_fixed_key == 'true'
+        run: |
+          set -euo pipefail
+          APK="build/app/outputs/flutter-apk/app-debug.apk"
+          APKSIGNER="$(ls -1 "${ANDROID_HOME}"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -z "${APKSIGNER}" ]; then
+            APKSIGNER="$(command -v apksigner || true)"
+          fi
+          if [ -z "${APKSIGNER}" ]; then
+            echo "::error::apksigner 를 찾지 못했습니다."
+            exit 1
+          fi
+          CERTS="$("${APKSIGNER}" verify --print-certs "${APK}")"
+          echo "${CERTS}"
+          ACTUAL="$(echo "${CERTS}" | sed -n 's/.*certificate SHA-256 digest: *//p' | head -n 1 | tr 'A-F' 'a-f' | tr -d ':')"
+          EXPECTED="460f87b25656644d259fbcce0a3fd2248d9d141dde77485ffb692562b77e7b9f"
+          if [ "${ACTUAL}" != "${EXPECTED}" ]; then
+            echo "::error::고정 서명 인증서 SHA-256 이 다릅니다. expected=${EXPECTED} actual=${ACTUAL}"
+            exit 1
+          fi
+          echo "고정 서명 인증서 SHA-256 일치: ${ACTUAL}"
 
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
