@@ -136,7 +136,9 @@ class PersonalBudget {
     this.monthlyAllowance = 0,
     this.monthlyIncome,
     List<FixedExpenseGroup>? groups,
-  }) : groups = groups ?? [];
+    Set<String>? nonAllowanceExpenseIds,
+  }) : groups = groups ?? [],
+       nonAllowanceExpenseIds = nonAllowanceExpenseIds ?? <String>{};
 
   factory PersonalBudget.fromJson(Map<String, dynamic> json) {
     final rawGroups = json['groups'];
@@ -148,10 +150,15 @@ class PersonalBudget {
         : <FixedExpenseGroup>[];
     final rawIncome = json['monthlyIncome'];
     final incomeValue = rawIncome == null ? 0 : _toAmount(rawIncome);
+    final rawNonAllowance = json['nonAllowanceExpenseIds'];
+    final nonAllowanceExpenseIds = rawNonAllowance is List
+        ? rawNonAllowance.map(_toText).where((id) => id.isNotEmpty).toSet()
+        : <String>{};
     return PersonalBudget(
       monthlyAllowance: _toAmount(json['monthlyAllowance']),
       monthlyIncome: incomeValue > 0 ? incomeValue : null,
       groups: groups,
+      nonAllowanceExpenseIds: nonAllowanceExpenseIds,
     );
   }
 
@@ -177,6 +184,17 @@ class PersonalBudget {
 
   /// 고정 지출 큰 항목(그룹) 목록.
   final List<FixedExpenseGroup> groups;
+
+  /// 개인 지출 중 '용돈' 체크를 해제한 지출 ID 들.
+  /// 목록에 없으면 용돈(기본값 true)으로 본다.
+  final Set<String> nonAllowanceExpenseIds;
+
+  /// [expenseId] 지출이 용돈인지. 기본값은 용돈 포함(true)이다.
+  bool isAllowanceExpense(String? expenseId) {
+    final id = expenseId?.trim() ?? '';
+    if (id.isEmpty) return true;
+    return !nonAllowanceExpenseIds.contains(id);
+  }
 
   bool get hasAllowance => monthlyAllowance > 0;
 
@@ -213,6 +231,7 @@ class PersonalBudget {
     'monthlyAllowance': monthlyAllowance,
     'monthlyIncome': monthlyIncome,
     'groups': groups.map((e) => e.toJson()).toList(),
+    'nonAllowanceExpenseIds': nonAllowanceExpenseIds.toList()..sort(),
   };
 
   String toJsonString() => jsonEncode(toJson());
@@ -239,6 +258,25 @@ int dailyAverageSpent(int total, int elapsedDays) {
   return (total / elapsedDays).round();
 }
 
+/// [yearMonth](`YYYY-MM`) 개인 지출 중 '용돈'으로 체크된 지출만 합산한다.
+/// [nonAllowanceIds]에 있는 지출 ID(용돈 체크 해제)는 제외한다.
+/// ID가 없는 옛 데이터는 기본값대로 용돈에 포함한다.
+int sumMonthlyAllowanceSpent(
+  Iterable<Map<String, dynamic>> rows,
+  String yearMonth,
+  Set<String> nonAllowanceIds,
+) {
+  var total = 0;
+  for (final row in rows) {
+    final usedOn = row['used_on']?.toString() ?? '';
+    if (!usedOn.startsWith(yearMonth)) continue;
+    final id = row['id']?.toString().trim() ?? '';
+    if (id.isNotEmpty && nonAllowanceIds.contains(id)) continue;
+    total += _toAmount(row['amount']);
+  }
+  return total;
+}
+
 /// 기기 로컬(`shared_preferences`)에 [PersonalBudget]을 JSON으로 저장·불러오기.
 class PersonalBudgetStore {
   PersonalBudgetStore._();
@@ -263,4 +301,37 @@ class PersonalBudgetStore {
       debugPrint('PersonalBudget save error: $error');
     }
   }
+
+  /// 저장된 용돈 제외(체크 해제) 지출 ID 집합을 읽는다.
+  Future<Set<String>> loadNonAllowanceIds({SharedPreferences? prefs}) async {
+    final budget = await load(prefs: prefs);
+    return Set<String>.from(budget.nonAllowanceExpenseIds);
+  }
+
+  /// [expenseId] 지출의 용돈 체크 상태를 기기에 저장한다.
+  /// [isAllowance]가 true면 용돈 제외 목록에서 빼고, false면 목록에 넣는다.
+  Future<void> setAllowance(
+    String expenseId,
+    bool isAllowance, {
+    SharedPreferences? prefs,
+  }) async {
+    final id = expenseId.trim();
+    if (id.isEmpty) return;
+    try {
+      final store = prefs ?? await SharedPreferences.getInstance();
+      final budget = PersonalBudget.fromJsonString(store.getString(personalBudgetPrefsKey));
+      if (isAllowance) {
+        budget.nonAllowanceExpenseIds.remove(id);
+      } else {
+        budget.nonAllowanceExpenseIds.add(id);
+      }
+      await store.setString(personalBudgetPrefsKey, budget.toJsonString());
+    } catch (error) {
+      debugPrint('PersonalBudget allowance save error: $error');
+    }
+  }
+
+  /// 삭제된 지출 ID를 용돈 제외 목록에서 정리한다.
+  Future<void> removeExpense(String expenseId, {SharedPreferences? prefs}) =>
+      setAllowance(expenseId, true, prefs: prefs);
 }

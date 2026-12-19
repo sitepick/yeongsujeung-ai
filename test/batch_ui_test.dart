@@ -7,9 +7,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:receipt_ai/ad_service.dart';
 import 'package:receipt_ai/main.dart';
+import 'package:receipt_ai/personal_budget.dart';
 import 'package:receipt_ai/receipt_ai.dart';
 import 'package:receipt_ai/receipt_ai_service.dart';
 import 'package:receipt_ai/receipt_save.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 const MethodChannel _mlkitChannel = MethodChannel('google_mlkit_text_recognizer');
 int _recognizeCalls = 0;
@@ -75,6 +77,9 @@ void main() {
   setUp(() {
     _recognizeCalls = 0;
     ReceiptSaveService.userIdOverride = 'test-user-id';
+    ReceiptSaveService.resetOverrideIdCounterForTest();
+    SharedPreferences.setMockInitialValues({});
+    AdService.resetInterstitialForTest();
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
       _mlkitChannel,
       (call) async {
@@ -100,6 +105,7 @@ void main() {
     ReceiptAiService.invokeOverride = null;
     ReceiptSaveService.saveOverride = null;
     ReceiptSaveService.userIdOverride = null;
+    AdService.resetInterstitialForTest();
   });
 
   group('1~5장 선택', () {
@@ -109,7 +115,7 @@ void main() {
 
       expect(_recognizeCalls, 1);
       expect(find.text('개인 지출 등록'), findsOneWidget);
-      expect(find.text('확인하고 클라우드 저장'), findsOneWidget);
+      expect(find.text('저장'), findsOneWidget);
       expect(find.text('1번 사진'), findsNothing);
       expect(find.text('총 1장 선택됨'), findsNothing);
       expect(find.text('빠른판독매장'), findsOneWidget);
@@ -125,7 +131,7 @@ void main() {
         expect(_batchCard(number), findsOneWidget);
         expect(find.text('$number번 사진'), findsOneWidget);
       }
-      expect(find.text('3건 전체 저장'), findsOneWidget);
+      expect(find.text('3건 저장'), findsOneWidget);
 
       // 사진마다 온디바이스 판독이 한 번씩 돌고 상태가 '성공'이 된다.
       expect(_recognizeCalls, 3);
@@ -145,7 +151,7 @@ void main() {
 
       expect(find.text('총 5장 선택됨'), findsOneWidget);
       expect(_batchCard(5), findsOneWidget);
-      expect(find.text('5건 전체 저장'), findsOneWidget);
+      expect(find.text('5건 저장'), findsOneWidget);
       expect(_recognizeCalls, 5);
     });
 
@@ -196,7 +202,7 @@ void main() {
 
       expect(find.text('총 2장 선택됨'), findsOneWidget);
       expect(_batchCard(3), findsNothing);
-      expect(find.text('2건 전체 저장'), findsOneWidget);
+      expect(find.text('2건 저장'), findsOneWidget);
       // 남은 카드의 번호가 1, 2로 다시 매겨진다.
       expect(find.text('1번 사진'), findsOneWidget);
       expect(find.text('2번 사진'), findsOneWidget);
@@ -373,15 +379,15 @@ void main() {
   });
 
   group('일괄 저장', () {
-    testWidgets('사용 용도가 비어 있어도 3건 전체 저장된다', (tester) async {
+    testWidgets('사용 용도가 비어 있어도 3건 저장된다', (tester) async {
       await _openEntry(tester, images: () => _xfiles(3));
       await _tapLoadPhotos(tester);
 
       final saved = <ReceiptSavePayload>[];
       ReceiptSaveService.saveOverride = (payload) async => saved.add(payload);
 
-      await tester.ensureVisible(find.text('3건 전체 저장'));
-      await tester.tap(find.text('3건 전체 저장'));
+      await tester.ensureVisible(find.text('3건 저장'));
+      await tester.tap(find.text('3건 저장'));
       await tester.pumpAndSettle();
 
       expect(find.textContaining('사용 용도를 입력해 주세요.'), findsNothing);
@@ -407,8 +413,8 @@ void main() {
       final saved = <ReceiptSavePayload>[];
       ReceiptSaveService.saveOverride = (payload) async => saved.add(payload);
 
-      await tester.ensureVisible(find.text('2건 전체 저장'));
-      await tester.tap(find.text('2건 전체 저장'));
+      await tester.ensureVisible(find.text('2건 저장'));
+      await tester.tap(find.text('2건 저장'));
       await tester.pumpAndSettle();
 
       expect(find.textContaining('사용 장소를 입력해 주세요.'), findsNothing);
@@ -427,8 +433,8 @@ void main() {
       final saved = <ReceiptSavePayload>[];
       ReceiptSaveService.saveOverride = (payload) async => saved.add(payload);
 
-      await tester.ensureVisible(find.text('3건 전체 저장'));
-      await tester.tap(find.text('3건 전체 저장'));
+      await tester.ensureVisible(find.text('3건 저장'));
+      await tester.tap(find.text('3건 저장'));
       await tester.pumpAndSettle();
 
       expect(saved, isEmpty);
@@ -449,7 +455,7 @@ void main() {
       final saved = <ReceiptSavePayload>[];
       ReceiptSaveService.saveOverride = (payload) async => saved.add(payload);
 
-      await tester.tap(find.text('3건 전체 저장'));
+      await tester.tap(find.text('3건 저장'));
       await tester.pumpAndSettle();
 
       expect(saved.length, 3);
@@ -457,6 +463,85 @@ void main() {
       expect(saved[2].usedOn, '2025-10-03');
       expect(find.textContaining('3건의 지출 내역을 저장했습니다.'), findsOneWidget);
       expect(find.textContaining("내역 탭 → '전체' 또는 해당 월에서 확인할 수 있습니다."), findsOneWidget);
+    });
+  });
+
+  group('일괄 등록 용돈 체크박스', () {
+    testWidgets('개인 모드 카드마다 품목 아래 용돈 체크박스가 기본 체크로 보이고 카드별로 해제된다', (tester) async {
+      await _openEntry(tester, images: () => _xfiles(3));
+      await _tapLoadPhotos(tester);
+
+      for (final number in [1, 2, 3]) {
+        final checkbox = find.byKey(ValueKey('allowance-checkbox-$number'));
+        expect(checkbox, findsOneWidget);
+        expect(
+          tester.widget<Checkbox>(find.descendant(of: checkbox, matching: find.byType(Checkbox))).value,
+          isTrue,
+        );
+        // 품목 입력칸 바로 아래에 있다.
+        expect(
+          tester.getTopLeft(checkbox).dy,
+          greaterThan(tester.getTopLeft(_fieldIn(number, '품목')).dy),
+        );
+      }
+      expect(find.text('용돈'), findsNWidgets(3));
+
+      await tester.tap(find.byKey(const ValueKey('allowance-checkbox-2')));
+      await tester.pump();
+      expect(
+        tester.widget<Checkbox>(
+          find.descendant(of: find.byKey(const ValueKey('allowance-checkbox-2')), matching: find.byType(Checkbox)),
+        ).value,
+        isFalse,
+      );
+      expect(
+        tester.widget<Checkbox>(
+          find.descendant(of: find.byKey(const ValueKey('allowance-checkbox-1')), matching: find.byType(Checkbox)),
+        ).value,
+        isTrue,
+      );
+    });
+
+    testWidgets('2번 카드만 체크 해제해 일괄 저장하면 그 지출 ID만 용돈 제외 목록에 저장된다', (tester) async {
+      await _openEntry(tester, images: () => _xfiles(3));
+      await _tapLoadPhotos(tester);
+      final saved = <ReceiptSavePayload>[];
+      ReceiptSaveService.saveOverride = (payload) async => saved.add(payload);
+
+      await tester.tap(find.byKey(const ValueKey('allowance-checkbox-2')));
+      await tester.pump();
+      await tester.ensureVisible(find.text('3건 저장'));
+      await tester.tap(find.text('3건 저장'));
+      await tester.pumpAndSettle();
+
+      expect(saved.length, 3);
+      expect(await PersonalBudgetStore.instance.loadNonAllowanceIds(), {'test-expense-id-1'});
+    });
+
+    testWidgets('회사 모드 일괄 카드에는 용돈 체크박스가 보이지 않는다', (tester) async {
+      await _openEntry(tester, mode: AppMode.company, images: () => _xfiles(2));
+      await _tapLoadPhotos(tester);
+      expect(find.byKey(const ValueKey('allowance-checkbox-1')), findsNothing);
+      expect(find.byKey(const ValueKey('allowance-checkbox-2')), findsNothing);
+      expect(find.text('용돈'), findsNothing);
+    });
+
+    testWidgets('일괄 저장은 전면 광고를 호출하지 않는다', (tester) async {
+      await _openEntry(tester, images: () => _xfiles(3));
+      await _tapLoadPhotos(tester);
+      ReceiptSaveService.saveOverride = (_) async {};
+      var interstitialCalls = 0;
+      AdService.showInterstitialOverride = () async {
+        interstitialCalls++;
+        return true;
+      };
+
+      await tester.ensureVisible(find.text('3건 저장'));
+      await tester.tap(find.text('3건 저장'));
+      await tester.pumpAndSettle();
+
+      expect(interstitialCalls, 0);
+      expect(find.text('3건의 지출 내역을 저장했습니다.'), findsOneWidget);
     });
   });
 }

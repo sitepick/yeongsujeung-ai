@@ -234,4 +234,75 @@ void main() {
       expect(loaded.fixedExpenseTotal, 150000);
     });
   });
+
+  group('용돈 체크(로컬 저장)', () {
+    test('목록에 없는 지출은 기본값대로 용돈(true)이다', () {
+      final budget = PersonalBudget(monthlyAllowance: 300000);
+      expect(budget.isAllowanceExpense('exp-1'), isTrue);
+      expect(budget.isAllowanceExpense(null), isTrue);
+      expect(budget.isAllowanceExpense(''), isTrue);
+      expect(PersonalBudget.fromJsonString('{"monthlyAllowance":1000}').nonAllowanceExpenseIds, isEmpty);
+    });
+
+    test('용돈 체크 해제한 ID는 isAllowance가 false이고 JSON으로 복원된다', () {
+      final budget = PersonalBudget(
+        monthlyAllowance: 300000,
+        nonAllowanceExpenseIds: {'exp-2'},
+      );
+      expect(budget.isAllowanceExpense('exp-1'), isTrue);
+      expect(budget.isAllowanceExpense('exp-2'), isFalse);
+
+      final restored = PersonalBudget.fromJsonString(budget.toJsonString());
+      expect(restored.nonAllowanceExpenseIds, {'exp-2'});
+      expect(restored.isAllowanceExpense('exp-2'), isFalse);
+      expect(restored.monthlyAllowance, 300000);
+    });
+
+    test('이번 달 용돈 합계는 용돈 체크된 지출만 더하고 ID 없는 옛 데이터는 포함한다', () {
+      final rows = <Map<String, dynamic>>[
+        {'id': 'exp-1', 'used_on': '2026-12-01', 'amount': 10000},
+        {'id': 'exp-2', 'used_on': '2026-12-19', 'amount': 20000},
+        {'id': 'exp-3', 'used_on': '2026-12-19', 'amount': 5000},
+        {'used_on': '2026-12-20', 'amount': 7000},
+        {'id': 'exp-4', 'used_on': '2026-11-30', 'amount': 99999},
+      ];
+      // exp-2(대리결제 등)만 용돈 체크 해제
+      expect(sumMonthlyAllowanceSpent(rows, '2026-12', {'exp-2'}), 10000 + 5000 + 7000);
+      // 전체 지출 합계(sumMonthlySpent)는 기존처럼 전체 합산을 유지한다.
+      expect(sumMonthlySpent(rows, '2026-12'), 10000 + 20000 + 5000 + 7000);
+      expect(sumMonthlyAllowanceSpent(rows, '2026-11', {'exp-2'}), 99999);
+      expect(sumMonthlyAllowanceSpent(rows, '2027-01', {'exp-2'}), 0);
+    });
+
+    test('setAllowance·removeExpense로 체크 해제 목록을 저장·정리하고 기존 예산은 유지한다', () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+
+      final budget = PersonalBudget(
+        monthlyAllowance: 300000,
+        groups: [FixedExpenseGroup(id: 'g1', name: '관리비', amount: 150000)],
+      );
+      await PersonalBudgetStore.instance.save(budget, prefs: prefs);
+
+      await PersonalBudgetStore.instance.setAllowance('exp-1', false, prefs: prefs);
+      await PersonalBudgetStore.instance.setAllowance('exp-2', false, prefs: prefs);
+      expect(await PersonalBudgetStore.instance.loadNonAllowanceIds(prefs: prefs), {'exp-1', 'exp-2'});
+
+      // 체크를 다시 켜면 목록에서 빠진다.
+      await PersonalBudgetStore.instance.setAllowance('exp-1', true, prefs: prefs);
+      expect(await PersonalBudgetStore.instance.loadNonAllowanceIds(prefs: prefs), {'exp-2'});
+
+      // 지출 삭제 시 해당 ID를 정리한다.
+      await PersonalBudgetStore.instance.removeExpense('exp-2', prefs: prefs);
+      expect(await PersonalBudgetStore.instance.loadNonAllowanceIds(prefs: prefs), isEmpty);
+
+      // 빈 ID는 무시한다.
+      await PersonalBudgetStore.instance.setAllowance('  ', false, prefs: prefs);
+      expect(await PersonalBudgetStore.instance.loadNonAllowanceIds(prefs: prefs), isEmpty);
+
+      final loaded = await PersonalBudgetStore.instance.load(prefs: prefs);
+      expect(loaded.monthlyAllowance, 300000);
+      expect(loaded.fixedExpenseTotal, 150000);
+    });
+  });
 }

@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:receipt_ai/app_strings.dart';
@@ -181,6 +183,55 @@ void main() {
       expect(BatchReceiptStatus.success.label(AppLanguage.en), 'Done');
       expect(categoryLabel('housing', AppLanguage.en), 'Housing & Utilities');
       expect(categoryLabel('supplies', AppLanguage.ja), '業務・消耗品');
+    });
+  });
+
+  group('저장 문구 통일·용돈 라벨', () {
+    test('저장 버튼·일괄 저장은 클라우드 단어 없이 저장/Save/保存으로 통일된다', () {
+      expect(AppStrings.korean['saveToCloud'], '저장');
+      expect(AppStrings.english['saveToCloud'], 'Save');
+      expect(AppStrings.japanese['saveToCloud'], '保存');
+      expect(AppStrings.korean.tr('batchSaveAll', {'n': 3}), '3건 저장');
+      expect(AppStrings.english.tr('batchSaveAll', {'n': 3}), 'Save 3');
+      expect(AppStrings.japanese.tr('batchSaveAll', {'n': 3}), '3件を保存');
+      for (final language in AppLanguage.values) {
+        final table = AppStrings.tableFor(language);
+        for (final key in ['saveToCloud', 'batchSaveAll', 'cloudSaveTitle']) {
+          final value = table[key]!;
+          expect(value, isNot(contains('클라우드')), reason: '${language.code}:$key=$value');
+          expect(value.toLowerCase(), isNot(contains('cloud')), reason: '${language.code}:$key=$value');
+          expect(value, isNot(contains('クラウド')), reason: '${language.code}:$key=$value');
+        }
+      }
+    });
+
+    test('lib 소스에 클라우드 저장 버튼·다이얼로그 문구가 남아 있지 않다', () {
+      final offenders = <String>[];
+      const banned = [
+        '클라우드 저장',
+        '클라우드에 저장',
+        'Cloud storage',
+        'save to cloud',
+        'クラウドに保存',
+        'クラウド保存',
+      ];
+      for (final entity in Directory('lib').listSync(recursive: true).whereType<File>()) {
+        if (!entity.path.endsWith('.dart')) continue;
+        final text = entity.readAsStringSync();
+        for (final phrase in banned) {
+          if (text.contains(phrase)) offenders.add('${entity.path}: $phrase');
+        }
+      }
+      expect(offenders, isEmpty);
+    });
+
+    test('용돈 체크박스·용돈 제외 배지 라벨이 3개 언어로 있다', () {
+      expect(AppStrings.korean['allowanceCheckboxLabel'], '용돈');
+      expect(AppStrings.english['allowanceCheckboxLabel'], 'Allowance');
+      expect(AppStrings.japanese['allowanceCheckboxLabel'], 'おこづかい');
+      expect(AppStrings.korean['allowanceExcludedBadge'], '용돈 제외');
+      expect(AppStrings.english['allowanceExcludedBadge'], 'Not allowance');
+      expect(AppStrings.japanese['allowanceExcludedBadge'], 'おこづかい対象外');
     });
   });
 }

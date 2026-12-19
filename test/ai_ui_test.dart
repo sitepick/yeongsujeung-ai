@@ -5,9 +5,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:receipt_ai/ad_service.dart';
 import 'package:receipt_ai/main.dart';
+import 'package:receipt_ai/personal_budget.dart';
 import 'package:receipt_ai/receipt_ai.dart';
 import 'package:receipt_ai/receipt_ai_service.dart';
 import 'package:receipt_ai/receipt_save.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 ReceiptAiResult _aiResult({
   String usedOn = '2026-12-18',
@@ -69,6 +71,9 @@ void main() {
   setUp(() {
     _recognizeCalls = 0;
     ReceiptSaveService.userIdOverride = 'test-user-id';
+    ReceiptSaveService.resetOverrideIdCounterForTest();
+    SharedPreferences.setMockInitialValues({});
+    AdService.resetInterstitialForTest();
     // 테스트 환경에는 ML Kit 플러그인이 없으므로 가짜 OCR 응답을 돌려줘
     // 무료 빠른 판독이 실제 기기처럼 완료되도록 한다.
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -96,6 +101,7 @@ void main() {
     ReceiptAiService.invokeOverride = null;
     ReceiptSaveService.saveOverride = null;
     ReceiptSaveService.userIdOverride = null;
+    AdService.resetInterstitialForTest();
   });
 
   group('ReceiptScanButtons', () {
@@ -377,8 +383,8 @@ void main() {
       final saved = <ReceiptSavePayload>[];
       ReceiptSaveService.saveOverride = (payload) async => saved.add(payload);
 
-      await tester.ensureVisible(find.text('확인하고 클라우드 저장'));
-      await tester.tap(find.text('확인하고 클라우드 저장'));
+      await tester.ensureVisible(find.text('저장'));
+      await tester.tap(find.text('저장'));
       await tester.pumpAndSettle();
 
       expect(saved.length, 1);
@@ -403,8 +409,8 @@ void main() {
       final saved = <ReceiptSavePayload>[];
       ReceiptSaveService.saveOverride = (payload) async => saved.add(payload);
 
-      await tester.ensureVisible(find.text('확인하고 클라우드 저장'));
-      await tester.tap(find.text('확인하고 클라우드 저장'));
+      await tester.ensureVisible(find.text('저장'));
+      await tester.tap(find.text('저장'));
       await tester.pumpAndSettle();
 
       expect(find.textContaining('사용 용도를 입력해 주세요.'), findsNothing);
@@ -422,8 +428,8 @@ void main() {
       final saved = <ReceiptSavePayload>[];
       ReceiptSaveService.saveOverride = (payload) async => saved.add(payload);
 
-      await tester.ensureVisible(find.text('확인하고 클라우드 저장'));
-      await tester.tap(find.text('확인하고 클라우드 저장'));
+      await tester.ensureVisible(find.text('저장'));
+      await tester.tap(find.text('저장'));
       await tester.pumpAndSettle();
 
       expect(find.textContaining('사용 장소를 입력해 주세요.'), findsNothing);
@@ -442,8 +448,8 @@ void main() {
 
       ReceiptSaveService.saveOverride = (_) async {};
 
-      await tester.ensureVisible(find.text('확인하고 클라우드 저장'));
-      await tester.tap(find.text('확인하고 클라우드 저장'));
+      await tester.ensureVisible(find.text('저장'));
+      await tester.tap(find.text('저장'));
       await tester.pumpAndSettle();
 
       expect(
@@ -566,6 +572,89 @@ void main() {
       expect(find.text('영수증 사진 가져오기'), findsNothing);
       expect(sources, isEmpty);
       expect(_recognizeCalls, 0);
+    });
+  });
+
+  group('개인 모드 전용 용돈 체크박스', () {
+    testWidgets('개인 모드 단건 등록의 품목 바로 아래에 용돈 체크박스가 기본 체크로 보인다', (tester) async {
+      await _openEntry(tester, mode: AppMode.personal);
+      final checkbox = find.byKey(const ValueKey('allowance-checkbox-single'));
+      expect(checkbox, findsOneWidget);
+      expect(find.text('용돈'), findsOneWidget);
+      expect(
+        tester.getTopLeft(checkbox).dy,
+        greaterThan(tester.getTopLeft(find.widgetWithText(TextFormField, '품목 (직접 입력)')).dy),
+      );
+      final check = tester.widget<Checkbox>(
+        find.descendant(of: checkbox, matching: find.byType(Checkbox)),
+      );
+      expect(check.value, isTrue);
+
+      // 체크를 풀면 용돈 제외 상태가 된다.
+      await tester.tap(checkbox);
+      await tester.pump();
+      expect(
+        tester.widget<Checkbox>(find.descendant(of: checkbox, matching: find.byType(Checkbox))).value,
+        isFalse,
+      );
+    });
+
+    testWidgets('회사 모드 등록 화면에는 용돈 체크박스가 절대 보이지 않는다', (tester) async {
+      await _openEntry(tester, mode: AppMode.company);
+      expect(find.byKey(const ValueKey('allowance-checkbox-single')), findsNothing);
+      expect(find.text('용돈'), findsNothing);
+    });
+
+    testWidgets('용돈을 체크 해제하고 저장하면 지출 ID가 용돈 제외 목록에 저장되고 다음 입력은 다시 체크 상태다', (tester) async {
+      await _openEntryWithPhoto(tester);
+      final saved = <ReceiptSavePayload>[];
+      ReceiptSaveService.saveOverride = (payload) async => saved.add(payload);
+
+      await tester.tap(find.byKey(const ValueKey('allowance-checkbox-single')));
+      await tester.pump();
+      await tester.ensureVisible(find.text('저장'));
+      await tester.tap(find.text('저장'));
+      await tester.pumpAndSettle();
+
+      expect(saved.length, 1);
+      final ids = await PersonalBudgetStore.instance.loadNonAllowanceIds();
+      expect(ids, {'test-expense-id-0'});
+      // 저장 후 입력폼이 비워지면서 체크박스는 기본값(체크)으로 돌아온다.
+      final check = tester.widget<Checkbox>(
+        find.descendant(
+          of: find.byKey(const ValueKey('allowance-checkbox-single')),
+          matching: find.byType(Checkbox),
+        ),
+      );
+      expect(check.value, isTrue);
+    });
+
+    testWidgets('기본 체크 상태로 저장하면 용돈 제외 목록에 추가하지 않는다', (tester) async {
+      await _openEntryWithPhoto(tester);
+      ReceiptSaveService.saveOverride = (_) async {};
+
+      await tester.ensureVisible(find.text('저장'));
+      await tester.tap(find.text('저장'));
+      await tester.pumpAndSettle();
+
+      expect(await PersonalBudgetStore.instance.loadNonAllowanceIds(), isEmpty);
+    });
+
+    testWidgets('영수증을 저장해도 전면 광고를 호출하지 않는다', (tester) async {
+      await _openEntryWithPhoto(tester);
+      ReceiptSaveService.saveOverride = (_) async {};
+      var interstitialCalls = 0;
+      AdService.showInterstitialOverride = () async {
+        interstitialCalls++;
+        return true;
+      };
+
+      await tester.ensureVisible(find.text('저장'));
+      await tester.tap(find.text('저장'));
+      await tester.pumpAndSettle();
+
+      expect(interstitialCalls, 0);
+      expect(find.text('영수증과 지출 정보가 저장되었습니다.'), findsOneWidget);
     });
   });
 

@@ -489,7 +489,7 @@ class _HomePageState extends State<HomePage> {
         ExpensesPage(key: ValueKey('list-${mode.name}'), mode: mode, refreshTick: _refreshTick, onChanged: _refreshAll),
         ReceiptEntryPage(key: ValueKey('entry-${mode.name}'), mode: mode, onChanged: _refreshAll),
         StatisticsPage(key: ValueKey('stats-${mode.name}-$_refreshTick'), mode: mode),
-        SettingsPage(key: ValueKey('settings-${mode.name}'), mode: mode, onBudgetChanged: _refreshAll),
+        SettingsPage(key: ValueKey('settings-${mode.name}'), mode: mode),
       ];
       return Scaffold(
         appBar: AppBar(
@@ -564,6 +564,8 @@ class _HomePageState extends State<HomePage> {
       final month = yearMonthKey(now);
       final current = rows.where((r) => (r['used_on']?.toString() ?? '').startsWith(month)).toList();
       final total = current.fold<int>(0, (a, r) => a + ((r['amount'] as num?)?.toInt() ?? 0));
+      // 용돈 차감·사용률에는 '용돈' 체크된 이번 달 개인 지출만 합산한다.
+      final allowanceSpent = sumMonthlyAllowanceSpent(current, month, budget.nonAllowanceExpenseIds);
       final dailyAverage = dailyAverageSpent(total, now.day);
       // 최다 지출 분야: 이번 달 금액 합계가 가장 큰 지출 종류.
       final categoryTotals = <String, int>{};
@@ -587,7 +589,7 @@ class _HomePageState extends State<HomePage> {
             child: ListView(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
               children: [
-                _heroCard(strings, total, budget, total),
+                _heroCard(strings, total, budget, allowanceSpent),
                 const SizedBox(height: 12),
                 IntrinsicHeight(
                   child: Row(
@@ -812,6 +814,9 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
   bool scanned = false;
   bool aiBusy = false;
   bool aiFilled = false;
+
+  /// 개인 모드 전용 '용돈' 체크 상태(기본값 true). 회사 모드에서는 쓰지 않는다.
+  bool isAllowance = true;
 
   /// AI 정밀 판독 확인 창·보상형 광고를 띄우는 동안 버튼을 막는다.
   bool _aiPrompting = false;
@@ -1265,6 +1270,7 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
     place.clear();
     memo.clear();
     category = 'other';
+    isAllowance = true;
   }
 
   void _resetBatch() {
@@ -1490,7 +1496,7 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
     try {
       final userId = await _ensureUser();
       if (userId == null) return;
-      await ReceiptSaveService.save(
+      final expenseId = await ReceiptSaveService.save(
         ReceiptSavePayload(
           userId: userId,
           expenseType: expenseType,
@@ -1508,14 +1514,15 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
         ),
         language: s.language,
       );
+      // 개인 모드에서만 '용돈' 체크 상태를 기기 로컬에 기록한다(DB 스키마 변경 없음).
+      if (!_isCompany) {
+        await PersonalBudgetStore.instance.setAllowance(expenseId, isAllowance);
+      }
       if (!mounted) return;
       final outOfMonthHint = _isOutsideCurrentMonth(usedOnText) ? s['savedOutOfMonthSuffix'] : '';
       _showSnack(context, '${s['savedReceipt']}$outOfMonthHint');
       setState(_resetSingleForm);
       widget.onChanged?.call();
-      // 추천 2: 영수증 저장 성공 카운트 3의 배수 + 쿨타임(3분) 충족 시 전면 광고 1회 노출.
-      // 광고를 못 띄워도 저장은 이미 끝났으므로 조용히 통과한다.
-      unawaited(AdService.instance.onReceiptSaved());
     } on ReceiptSaveException catch (e) {
       if (mounted) _showSnack(context, e.message);
     } catch (e) {
@@ -1551,7 +1558,7 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
       final failedNumbers = <String>[];
       for (final item in List<BatchReceiptItem>.of(_batch)) {
         try {
-          await ReceiptSaveService.save(
+          final expenseId = await ReceiptSaveService.save(
             ReceiptSavePayload(
               userId: userId,
               expenseType: expenseType,
@@ -1569,6 +1576,10 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
             ),
             language: s.language,
           );
+          // 개인 모드에서만 카드별 '용돈' 체크 상태를 기기 로컬에 기록한다.
+          if (!_isCompany) {
+            await PersonalBudgetStore.instance.setAllowance(expenseId, item.isAllowance);
+          }
           savedItems.add(item);
         } catch (e) {
           debugPrint('Batch save error: $e');
@@ -1582,8 +1593,6 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
         _showSnack(context, '${s.tr('batchSaved', {'n': savedItems.length})}$outOfMonthHint');
         setState(_clearBatchItems);
         widget.onChanged?.call();
-        // 추천 2: 저장 성공 건수가 3의 배수 + 쿨타임(3분) 충족 시 전면 광고 1회 노출.
-        unawaited(AdService.instance.onReceiptSaved(count: savedItems.length));
         return;
       }
       final removed = List<BatchReceiptItem>.from(savedItems);
@@ -1609,9 +1618,6 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
             }) +
             outOfMonthHint,
       );
-      if (savedItems.isNotEmpty) {
-        unawaited(AdService.instance.onReceiptSaved(count: savedItems.length));
-      }
     } catch (e) {
       debugPrint('Batch save error: $e');
       if (mounted) {
@@ -1725,6 +1731,12 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
           (value) => setState(() => category = value),
         ),
         _field(s['fieldItemEntry'], purpose, hint: s['hintItem']),
+        if (!_isCompany)
+          AllowanceCheckboxField(
+            key: const ValueKey('allowance-checkbox-single'),
+            value: isAllowance,
+            onChanged: (busy || aiBusy) ? null : (value) => setState(() => isAllowance = value),
+          ),
         if (expenseType == 'company') ...[
           _field(s['fieldPlaceEntry'], place, hint: s['hintPlace']),
           _field(s['fieldMemoEntry'], memo, hint: s['hintMemo']),
@@ -1732,7 +1744,7 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
         const SizedBox(height: 16),
         FilledButton.icon(
           onPressed: (busy || aiBusy) ? null : save,
-          icon: const Icon(Icons.cloud_upload),
+          icon: const Icon(Icons.save_outlined),
           label: Text(busy ? s['saving'] : s['saveToCloud']),
         ),
         const SizedBox(height: 8),
@@ -1808,7 +1820,7 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
         const SizedBox(height: 16),
         FilledButton.icon(
           onPressed: _anyBusy ? null : _saveBatch,
-          icon: const Icon(Icons.cloud_upload),
+          icon: const Icon(Icons.save_outlined),
           label: Text(_batchSaving ? s['saving'] : s.tr('batchSaveAll', {'n': _batch.length})),
         ),
         const SizedBox(height: 8),
@@ -1924,6 +1936,14 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
               ),
             ),
             _batchField(s['fieldItem'], item.purpose, hint: s['hintItem']),
+            if (!_isCompany)
+              AllowanceCheckboxField(
+                key: ValueKey('allowance-checkbox-${item.number}'),
+                value: item.isAllowance,
+                onChanged: (_batchBusy || _batchSaving)
+                    ? null
+                    : (value) => setState(() => item.isAllowance = value),
+              ),
             if (_isCompany) ...[
               _batchField(s['fieldPlace'], item.place, hint: s['hintPlace']),
               _batchField(s['fieldMemo'], item.memo, hint: s['hintMemo']),
@@ -1964,6 +1984,52 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
       decoration: InputDecoration(labelText: label, hintText: hint, border: const OutlineInputBorder()),
     ),
   );
+}
+
+/// 개인 모드 전용 '용돈' 체크박스 (품목 입력칸 바로 아래 작은 체크박스).
+/// 회사 모드에서는 호출하지 않아 절대 보이지 않는다.
+class AllowanceCheckboxField extends StatelessWidget {
+  const AllowanceCheckboxField({super.key, required this.value, required this.onChanged});
+
+  final bool value;
+  final ValueChanged<bool>? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = AppStrings.of(context);
+    final enabled = onChanged != null;
+    return Padding(
+      padding: const EdgeInsets.only(top: 4, left: 2),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: enabled ? () => onChanged!(!value) : null,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              width: 30,
+              height: 30,
+              child: Checkbox(
+                value: value,
+                onChanged: enabled ? (v) => onChanged!(v ?? true) : null,
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                visualDensity: const VisualDensity(horizontal: -4, vertical: -4),
+              ),
+            ),
+            const SizedBox(width: 4),
+            Text(
+              s['allowanceCheckboxLabel'],
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: enabled ? PastelCandy.textPrimary : PastelCandy.textSecondary,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 /// 고정 8개 지출 종류를 칩으로 나열해 하나만 고르게 한다(자유 입력 없음).
@@ -2198,6 +2264,9 @@ class _ExpensesPageState extends State<ExpensesPage> {
   bool exporting = false;
   late Future<List<Map<String, dynamic>>> _future;
 
+  /// 개인 지출 중 '용돈' 체크를 해제한 지출 ID 목록(입력 화면에서 보여 줄 배지용).
+  Set<String> _nonAllowanceIds = {};
+
   @override
   void initState() {
     super.initState();
@@ -2251,6 +2320,8 @@ class _ExpensesPageState extends State<ExpensesPage> {
     final rows = await query
         .order('used_on', ascending: !newestFirst)
         .order('created_at', ascending: !newestFirst);
+    final budget = await PersonalBudgetStore.instance.load();
+    _nonAllowanceIds = budget.nonAllowanceExpenseIds;
     return List<Map<String, dynamic>>.from(rows as List);
   }
 
@@ -2465,6 +2536,8 @@ class _ExpensesPageState extends State<ExpensesPage> {
                       (r) {
                         final place = r['place']?.toString() ?? '';
                         final rawPurpose = r['purpose']?.toString();
+                        final excludedFromAllowance = widget.mode == AppMode.personal &&
+                            _nonAllowanceIds.contains(r['id']?.toString());
                         return Container(
                           margin: const EdgeInsets.fromLTRB(12, 4, 12, 4),
                           decoration: PastelCandy.cardDecoration(radius: 16),
@@ -2478,7 +2551,8 @@ class _ExpensesPageState extends State<ExpensesPage> {
                             ),
                             subtitle: Text(
                               '${r['used_on']} · ${r['merchant_name'] ?? ''} · ${categoryDisplayLabel(r['category']?.toString(), rawPurpose, lang)}'
-                              '${place.isEmpty ? '' : strings.tr('placeLine', {'place': place})}',
+                              '${place.isEmpty ? '' : strings.tr('placeLine', {'place': place})}'
+                              '${excludedFromAllowance ? ' · ${strings['allowanceExcludedBadge']}' : ''}',
                               style: const TextStyle(color: PastelCandy.textSecondary, fontSize: 12),
                             ),
                             isThreeLine: place.isNotEmpty,
@@ -2536,6 +2610,9 @@ class _ExpenseDetailPageState extends State<ExpenseDetailPage> {
   String? imageUrl;
   String? imageMessageKey;
 
+  /// 개인 모드 전용 '용돈' 체크 상태(기기 로컬 저장, 기본값 true).
+  bool isAllowance = true;
+
   bool get isCompany => widget.mode == AppMode.company;
 
   @override
@@ -2552,6 +2629,15 @@ class _ExpenseDetailPageState extends State<ExpenseDetailPage> {
     place = TextEditingController(text: e['place']?.toString() ?? '');
     memo = TextEditingController(text: e['memo']?.toString() ?? '');
     _loadReceiptImage();
+    _loadAllowanceState();
+  }
+
+  /// 기기 로컬에 저장된 지출별 용돈 체크 상태를 읽어 온다(개인 모드 전용).
+  Future<void> _loadAllowanceState() async {
+    if (isCompany) return;
+    final budget = await PersonalBudgetStore.instance.load();
+    if (!mounted) return;
+    setState(() => isAllowance = budget.isAllowanceExpense(widget.expense['id']?.toString()));
   }
 
   @override
@@ -2637,6 +2723,13 @@ class _ExpenseDetailPageState extends State<ExpenseDetailPage> {
       } else {
         await db.from('expenses').update(values).eq('id', widget.expense['id']);
       }
+      // 개인 모드에서만 '용돈' 체크 상태를 기기 로컬에 반영한다(DB 스키마 변경 없음).
+      if (!isCompany) {
+        await PersonalBudgetStore.instance.setAllowance(
+          widget.expense['id'].toString(),
+          isAllowance,
+        );
+      }
       if (!mounted) return;
       _showSnack(context, s['editSaved']);
       Navigator.of(context).pop(true);
@@ -2683,6 +2776,9 @@ class _ExpenseDetailPageState extends State<ExpenseDetailPage> {
       }
       // 2) 지출 내역 → 3) 영수증 기록 순서로 삭제한다.
       await db.from('expenses').delete().eq('id', expenseId);
+      if (!isCompany) {
+        await PersonalBudgetStore.instance.removeExpense(expenseId.toString());
+      }
       if (receiptId != null && receiptId.isNotEmpty) {
         try {
           await db.from('receipts').delete().eq('id', receiptId);
@@ -2821,6 +2917,12 @@ class _ExpenseDetailPageState extends State<ExpenseDetailPage> {
               ],
             ),
             _field(s['fieldItem'], purpose, hint: s['hintItem']),
+            if (!isCompany)
+              AllowanceCheckboxField(
+                key: const ValueKey('allowance-checkbox-detail'),
+                value: isAllowance,
+                onChanged: busy ? null : (value) => setState(() => isAllowance = value),
+              ),
             if (isCompany) ...[
               _field(s['fieldPlace'], place, hint: s['hintPlace']),
               _field(s['fieldMemo'], memo, hint: s['hintMemo']),
@@ -3142,25 +3244,16 @@ class LanguageSettingTile extends StatelessWidget {
 }
 
 class SettingsPage extends StatefulWidget {
-  const SettingsPage({super.key, required this.mode, this.onBudgetChanged});
+  const SettingsPage({super.key, required this.mode});
 
-  /// 개인 모드일 때만 「고정 지출 & 월 용돈」 진입 항목을 보여 준다.
+  /// 개인/회사 구분(설정 화면은 두 모드 모두 같은 항목을 보여 준다).
   final AppMode mode;
-  final VoidCallback? onBudgetChanged;
   @override
   State<SettingsPage> createState() => _SettingsPageState();
 }
 
 class _SettingsPageState extends State<SettingsPage> {
   bool busy = false;
-
-  /// 개인 모드 전용 「고정 지출 & 월 용돈」 관리 화면을 연다.
-  Future<void> _openBudget() async {
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(builder: (_) => const PersonalBudgetPage()),
-    );
-    widget.onBudgetChanged?.call();
-  }
 
   Future<_Credentials?> _askCredentials({
     required String title,
@@ -3248,11 +3341,7 @@ class _SettingsPageState extends State<SettingsPage> {
           // 설정 맨 위: 언어 / Language — 누르면 세로 목록(바텀시트)으로 언어를 고른다.
           const LanguageSettingTile(),
           const Divider(height: 24),
-          // 개인 모드 전용: 고정 지출 & 월 용돈 진입 (회사 모드에서는 절대 노출하지 않는다).
-          if (widget.mode == AppMode.personal) ...[
-            PersonalBudgetEntryTile(mode: widget.mode, onTap: _openBudget),
-            const Divider(height: 24),
-          ],
+          // 「고정 지출 & 월 용돈」 진입은 설정이 아니라 개인 모드 홈의 돼지 패널 하나로만 둔다.
           Text(s['cloudBackupTitle'], style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
           if (isAnonymous) ...[
@@ -3431,6 +3520,20 @@ class PersonalBudgetHeroSummary extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            // 돼지 아이콘 줄 바로 위: 이 영역이 관리 화면으로 이동하는 버튼임을 보여 주는 라벨.
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    s['budgetHeroManageLabel'],
+                    key: const ValueKey('personal-budget-manage-label'),
+                    style: const TextStyle(color: white70, fontSize: 12, fontWeight: FontWeight.w700),
+                  ),
+                ),
+                const Icon(Icons.chevron_right, color: Colors.white, size: 18),
+              ],
+            ),
+            const SizedBox(height: 6),
             if (!hasAllowance)
               Row(
                 children: [
@@ -3442,7 +3545,6 @@ class PersonalBudgetHeroSummary extends StatelessWidget {
                       style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600),
                     ),
                   ),
-                  const Icon(Icons.chevron_right, color: Colors.white),
                 ],
               )
             else ...[
@@ -3465,8 +3567,6 @@ class PersonalBudgetHeroSummary extends StatelessWidget {
                       fontWeight: FontWeight.w800,
                     ),
                   ),
-                  const SizedBox(width: 2),
-                  const Icon(Icons.chevron_right, color: Colors.white, size: 20),
                 ],
               ),
               const SizedBox(height: 8),
@@ -3541,40 +3641,9 @@ class PersonalBudgetHeroSummary extends StatelessWidget {
   }
 }
 
-/// 설정 화면의 「고정 지출 & 월 용돈」 진입 항목. 개인 모드에서만 보인다.
-class PersonalBudgetEntryTile extends StatelessWidget {
-  const PersonalBudgetEntryTile({super.key, required this.mode, required this.onTap});
-
-  final AppMode mode;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    if (mode != AppMode.personal) return const SizedBox.shrink();
-    final s = AppStrings.of(context);
-    return ListTile(
-      key: const ValueKey('personal-budget-entry'),
-      contentPadding: EdgeInsets.zero,
-      leading: Container(
-        width: 40,
-        height: 40,
-        decoration: BoxDecoration(
-          color: const Color(0xFFF0EBFF),
-          borderRadius: BorderRadius.circular(14),
-        ),
-        child: const Icon(Icons.savings_rounded, color: Color(0xFF7C5CFA)),
-      ),
-      title: Text(s['budgetEntryTitle']),
-      subtitle: Text(s['budgetEntrySubtitle']),
-      trailing: const Icon(Icons.chevron_right),
-      onTap: onTap,
-    );
-  }
-}
-
 /// 개인 모드 전용 「고정 지출 & 월 용돈」 관리 화면.
 ///
-/// - 월 용돈을 입력하면 이번 달 개인 영수증 지출 합계가 실시간으로 차감된다.
+/// - 월 용돈을 입력하면 이번 달 개인 영수증 지출 중 '용돈' 체크된 지출 합계가 실시간으로 차감된다.
 /// - 고정 지출은 큰 항목(그룹)을 추가하고, 단일 금액 또는 세부 항목(작은 항목)으로 나눈다.
 /// - 큰 항목 합계는 세부 항목이 있으면 작은 항목들의 합, 단일 항목이면 해당 금액으로 자동 계산된다.
 class PersonalBudgetPage extends StatefulWidget {
@@ -3612,21 +3681,24 @@ class _PersonalBudgetPageState extends State<PersonalBudgetPage> {
     super.dispose();
   }
 
-  /// 이번 달(`YYYY-MM`) 개인 영수증 지출 합계를 불러온다.
-  Future<int> _loadMonthlySpent() async {
+  /// 이번 달(`YYYY-MM`) 개인 영수증 지출 중 '용돈'으로 체크된 지출의 합계를 불러온다.
+  /// 용돈 체크를 해제한 지출 ID(기기 로컬 저장)는 제외한다.
+  Future<int> _loadMonthlySpent(PersonalBudget budget) async {
     final now = DateTime.now();
     final first = DateTime(now.year, now.month, 1);
     final last = DateTime(now.year, now.month + 1, 0);
     String d(DateTime x) => DateFormat('yyyy-MM-dd').format(x);
     final rows = await db
         .from('expenses')
-        .select('amount')
+        .select('id, amount')
         .eq('expense_type', 'personal')
         .gte('used_on', d(first))
         .lte('used_on', d(last));
     var total = 0;
     for (final row in (rows as List)) {
-      total += ((row as Map)['amount'] as num?)?.toInt() ?? 0;
+      final map = row as Map;
+      if (!budget.isAllowanceExpense(map['id']?.toString())) continue;
+      total += (map['amount'] as num?)?.toInt() ?? 0;
     }
     return total;
   }
@@ -3635,7 +3707,7 @@ class _PersonalBudgetPageState extends State<PersonalBudgetPage> {
     final budget = await PersonalBudgetStore.instance.load();
     var spent = 0;
     try {
-      spent = await (widget.spentLoaderOverride ?? _loadMonthlySpent)();
+      spent = await (widget.spentLoaderOverride ?? () => _loadMonthlySpent(budget))();
     } catch (e) {
       debugPrint('PersonalBudget spent load error: $e');
     }

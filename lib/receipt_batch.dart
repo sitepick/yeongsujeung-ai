@@ -75,6 +75,9 @@ class BatchReceiptItem {
 
   /// 고정 8개 지출 종류 키 중 하나.
   String category = 'other';
+
+  /// 개인 모드 전용 '용돈' 체크 상태(기본값 true). 회사 모드에서는 쓰지 않는다.
+  bool isAllowance = true;
   BatchReceiptStatus status = BatchReceiptStatus.pending;
 
   /// 판독 실패 시 보여 줄 안내 문구.

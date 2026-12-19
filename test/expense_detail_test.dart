@@ -2,6 +2,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:receipt_ai/main.dart';
+import 'package:receipt_ai/personal_budget.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 Map<String, dynamic> _expense({
   String expenseType = 'personal',
@@ -61,6 +63,10 @@ Future<bool? Function()> _pushDetail(
 }
 
 void main() {
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+  });
+
   tearDown(() {
     ExpenseDetailPage.updateOverride = null;
   });
@@ -239,5 +245,95 @@ void main() {
 
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
+  });
+
+  group('개인 모드 전용 용돈 체크박스', () {
+    const expenseId = '11111111-1111-1111-1111-111111111111';
+
+    testWidgets('개인 상세 화면의 품목 아래에 용돈 체크박스가 있고 저장된 상태를 복원한다', (tester) async {
+      tester.view.physicalSize = const Size(1200, 3000);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      // 이 지출은 용돈 체크를 해제해 둔 상태다.
+      await PersonalBudgetStore.instance.setAllowance(expenseId, false);
+
+      await tester.pumpWidget(
+        MaterialApp(home: ExpenseDetailPage(expense: _expense(), mode: AppMode.personal)),
+      );
+      await tester.pumpAndSettle();
+
+      final checkbox = find.byKey(const ValueKey('allowance-checkbox-detail'));
+      expect(checkbox, findsOneWidget);
+      expect(find.text('용돈'), findsOneWidget);
+      expect(
+        tester.getTopLeft(checkbox).dy,
+        greaterThan(tester.getTopLeft(find.widgetWithText(TextFormField, '품목')).dy),
+      );
+      expect(
+        tester.widget<Checkbox>(find.descendant(of: checkbox, matching: find.byType(Checkbox))).value,
+        isFalse,
+      );
+
+      // 체크를 다시 켜고 수정 저장하면 용돈 제외 목록에서 빠진다.
+      ExpenseDetailPage.updateOverride = (_, __) async {};
+      await tester.tap(checkbox);
+      await tester.pump();
+      expect(
+        tester.widget<Checkbox>(find.descendant(of: checkbox, matching: find.byType(Checkbox))).value,
+        isTrue,
+      );
+      await tester.ensureVisible(find.widgetWithText(FilledButton, '수정 저장'));
+      await tester.tap(find.widgetWithText(FilledButton, '수정 저장'));
+      await tester.pumpAndSettle();
+      expect(await PersonalBudgetStore.instance.loadNonAllowanceIds(), isEmpty);
+    });
+
+    testWidgets('체크를 풀고 수정 저장하면 그 지출 ID가 용돈 제외 목록에 저장된다', (tester) async {
+      tester.view.physicalSize = const Size(1200, 3000);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      ExpenseDetailPage.updateOverride = (_, __) async {};
+      final result = await _pushDetail(
+        tester,
+        expense: _expense(category: 'meal'),
+        mode: AppMode.personal,
+      );
+
+      final checkbox = find.byKey(const ValueKey('allowance-checkbox-detail'));
+      expect(
+        tester.widget<Checkbox>(find.descendant(of: checkbox, matching: find.byType(Checkbox))).value,
+        isTrue,
+      );
+      await tester.tap(checkbox);
+      await tester.pump();
+      await tester.tap(find.widgetWithText(FilledButton, '수정 저장'));
+      await tester.pumpAndSettle();
+
+      expect(result(), isTrue);
+      expect(await PersonalBudgetStore.instance.loadNonAllowanceIds(), {expenseId});
+    });
+
+    testWidgets('회사 상세 화면에는 용돈 체크박스가 보이지 않는다', (tester) async {
+      tester.view.physicalSize = const Size(1200, 3000);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ExpenseDetailPage(
+            expense: _expense(expenseType: 'company', category: 'meal'),
+            mode: AppMode.company,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('allowance-checkbox-detail')), findsNothing);
+      expect(find.text('용돈'), findsNothing);
+    });
   });
 }

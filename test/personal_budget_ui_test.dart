@@ -1,3 +1,5 @@
+import 'dart:io';
+
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -136,26 +138,12 @@ void main() {
       expect(find.text('남은 용돈'), findsOneWidget);
     });
 
-    testWidgets('설정 진입 항목 「고정 지출 & 월 용돈」도 개인 모드에서만 보인다', (tester) async {
-      _phoneView(tester);
-      await tester.pumpWidget(
-        _wrap(Scaffold(body: PersonalBudgetEntryTile(mode: AppMode.company, onTap: () {}))),
-      );
-      expect(find.byKey(const ValueKey('personal-budget-entry')), findsNothing);
-      expect(find.text('고정 지출 & 월 용돈'), findsNothing);
-
-      var tapped = 0;
-      await tester.pumpWidget(
-        _wrap(
-          Scaffold(
-            body: PersonalBudgetEntryTile(mode: AppMode.personal, onTap: () => tapped++),
-          ),
-        ),
-      );
-      expect(find.byKey(const ValueKey('personal-budget-entry')), findsOneWidget);
-      expect(find.text('고정 지출 & 월 용돈'), findsOneWidget);
-      await tester.tap(find.byKey(const ValueKey('personal-budget-entry')));
-      expect(tapped, 1);
+    testWidgets('설정 탭에는 「고정 지출 & 월 용돈」 진입 항목이 없고 진입은 홈 돼지 패널 하나로만 한다', (tester) async {
+      // 설정 화면 소스에 예전 진입 타일·항목이 남아 있지 않다.
+      final source = File('lib/main.dart').readAsStringSync();
+      expect(source, isNot(contains('PersonalBudgetEntryTile')));
+      expect(source, isNot(contains("s['budgetEntryTitle']")));
+      expect(source, isNot(contains('personal-budget-entry')));
     });
   });
 
@@ -241,6 +229,75 @@ void main() {
       );
       expect(find.text('남는 여유 금액'), findsOneWidget);
       expect(_textOf(tester, const ValueKey('home-monthly-balance')), '₩500,000');
+    });
+
+    testWidgets('돼지 아이콘 줄 바로 위에 관리 라벨과 > 아이콘이 한 번만 보인다', (tester) async {
+      _phoneView(tester);
+      await tester.pumpWidget(
+        _wrap(
+          Scaffold(
+            body: PersonalBudgetHeroSummary(
+              mode: AppMode.personal,
+              budget: PersonalBudget(monthlyAllowance: 300000),
+              spent: 120000,
+              onTap: () {},
+            ),
+          ),
+        ),
+      );
+      final label = find.byKey(const ValueKey('personal-budget-manage-label'));
+      expect(label, findsOneWidget);
+      expect(tester.widget<Text>(label).data, '고정 지출 · 월 용돈 관리');
+      expect(
+        tester.getTopLeft(label).dy,
+        lessThan(tester.getTopLeft(find.text('남은 용돈')).dy),
+      );
+      expect(
+        tester.getTopLeft(label).dy,
+        lessThan(tester.getTopLeft(find.byIcon(Icons.savings_rounded)).dy),
+      );
+      // 패널 안의 > 아이콘은 상단 라벨 줄 한 곳에만 둔다.
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('personal-budget-hero')),
+          matching: find.byIcon(Icons.chevron_right),
+        ),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('월 용돈이 설정되지 않은 상태에서도 관리 라벨이 보이고 English·日本語로도 표시된다', (tester) async {
+      _phoneView(tester);
+      await tester.pumpWidget(
+        _wrap(
+          Scaffold(
+            body: PersonalBudgetHeroSummary(
+              mode: AppMode.personal,
+              budget: PersonalBudget(),
+              spent: 0,
+              onTap: () {},
+            ),
+          ),
+          language: AppLanguage.en,
+        ),
+      );
+      expect(find.text('Fixed costs & allowance'), findsOneWidget);
+      expect(find.textContaining('allowance'), findsWidgets);
+
+      await tester.pumpWidget(
+        _wrap(
+          Scaffold(
+            body: PersonalBudgetHeroSummary(
+              mode: AppMode.personal,
+              budget: PersonalBudget(),
+              spent: 0,
+              onTap: () {},
+            ),
+          ),
+          language: AppLanguage.ja,
+        ),
+      );
+      expect(find.text('固定費・おこづかい管理'), findsOneWidget);
     });
 
     testWidgets('패널을 탭하면 고정 지출 & 월 용돈 관리 화면으로 이동한다', (tester) async {

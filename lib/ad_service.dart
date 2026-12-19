@@ -3,7 +3,8 @@
 /// - 보상형 광고: `✨ AI 정밀 판독` 버튼을 누르면 시청하고, 시청 완료(onUserEarnedReward)
 ///   시점에 정밀 판독을 진행한다.
 /// - 배너 광고: 홈 화면 내비게이션 바 바로 위에 작은 배너 1개를 표시한다.
-/// - 전면 광고: 엑셀 저장 완료 직후와 영수증 저장 3회마다(최소 3분 간격 쿨타임) 1회 노출한다.
+/// - 전면 광고: 엑셀 저장 완료 직후(최소 3분 간격 쿨타임) 1회 노출한다.
+///   영수증 저장 시에는 전면 광고를 띄우지 않는다.
 /// - 광고 로드 실패·미지원 환경·위젯 테스트에서는 플러그인을 호출하지 않고 안전하게 넘어간다.
 library;
 
@@ -93,10 +94,10 @@ class AdService {
   @visibleForTesting
   static Future<bool> Function()? showInterstitialOverride;
 
-  /// 전면 광고 쿨타임(3분)·영수증 저장 3회 카운트 상태.
+  /// 전면 광고 쿨타임(3분) 상태.
   static final InterstitialPolicy interstitialPolicy = InterstitialPolicy();
 
-  /// 테스트 사이에 전면 광고 상태(쿨타임·저장 횟수)를 초기화한다.
+  /// 테스트 사이에 전면 광고 상태(쿨타임)를 초기화한다.
   @visibleForTesting
   static void resetInterstitialForTest() {
     interstitialPolicy.reset();
@@ -284,18 +285,7 @@ class AdService {
     );
   }
 
-  /// 영수증 저장 성공 [count]건을 기록하고, 3회마다·쿨타임(3분) 충족 시 전면 광고를 1회 노출한다.
-  /// 광고를 못 띄워도 조용히 넘어간다.
-  Future<void> onReceiptSaved({int count = 1}) async {
-    try {
-      if (!interstitialPolicy.registerReceiptSaves(count, DateTime.now())) return;
-      final shown = await showInterstitial();
-      if (shown) interstitialPolicy.markShown(DateTime.now());
-    } catch (error) {
-      debugPrint('Interstitial receipt trigger error: $error');
-    }
-  }
-
+  /// 영수증 저장 성공 시에는 전면 광고를 띄우지 않는다(기능 제거).
   /// 엑셀 저장/공유 성공 직후 호출한다. 쿨타임(3분)이 지났으면 전면 광고를 1회 노출한다.
   /// 광고를 못 띄워도 조용히 넘어간다.
   Future<void> onExcelExported() async {

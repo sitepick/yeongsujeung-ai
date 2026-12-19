@@ -85,6 +85,15 @@ class ReceiptSaveService {
   @visibleForTesting
   static Future<void> Function(ReceiptSavePayload payload)? saveOverride;
 
+  /// [saveOverride] 사용 시 저장된 것으로 간주할 지출 ID 접미사 카운터.
+  static int _overrideIdCounter = 0;
+
+  /// 위젯 테스트에서 [saveOverride]가 돌려주는 지출 ID 카운터를 초기화한다.
+  @visibleForTesting
+  static void resetOverrideIdCounterForTest() {
+    _overrideIdCounter = 0;
+  }
+
   /// 위젯 테스트에서 기기 자동 연결(Supabase Auth) 없이 사용자 id를 고정할 때 사용한다.
   @visibleForTesting
   static String? userIdOverride;
@@ -137,7 +146,7 @@ class ReceiptSaveService {
     };
   }
 
-  /// 영수증 1건을 저장하고 새 receipts 행의 id를 돌려준다.
+  /// 영수증 1건을 저장하고 새 expenses 행의 id를 돌려준다.
   static Future<String> save(
     ReceiptSavePayload payload, {
     AppLanguage language = AppLanguage.ko,
@@ -145,7 +154,7 @@ class ReceiptSaveService {
     final override = saveOverride;
     if (override != null) {
       await override(payload);
-      return 'test-receipt-id';
+      return 'test-expense-id-${_overrideIdCounter++}';
     }
     final db = Supabase.instance.client;
     final id = const Uuid().v4();
@@ -177,7 +186,11 @@ class ReceiptSaveService {
         })
         .select('id')
         .single();
-    await db.from('expenses').insert(buildExpenseRow(payload, receipt['id'].toString()));
-    return id;
+    final expenseRow = await db
+        .from('expenses')
+        .insert(buildExpenseRow(payload, receipt['id'].toString()))
+        .select('id')
+        .single();
+    return expenseRow['id'].toString();
   }
 }
