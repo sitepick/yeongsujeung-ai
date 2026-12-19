@@ -18,6 +18,8 @@ import 'app_strings.dart';
 import 'error_messages.dart';
 import 'expense_export.dart';
 import 'expense_format.dart';
+import 'expense_theme.dart';
+import 'personal_budget.dart';
 import 'receipt_ai.dart';
 import 'receipt_ai_service.dart';
 import 'receipt_batch.dart';
@@ -27,6 +29,10 @@ import 'receipt_save.dart';
 const supabaseUrl = String.fromEnvironment('SUPABASE_URL');
 const supabaseAnonKey = String.fromEnvironment('SUPABASE_ANON_KEY');
 final money = NumberFormat('#,##0', 'ko_KR');
+
+/// 원화 금액 표시. 음수는 `-₩1,000` 꼴로 보여 준다.
+String formatWon(int amount) =>
+    amount < 0 ? '-₩${money.format(-amount)}' : '₩${money.format(amount)}';
 
 // 화면에 영어 예외 원문이 그대로 노출되지 않도록 현재 언어 안내로 바꾼다.
 String _localizeAuthError(
@@ -105,7 +111,7 @@ class ReceiptAiApp extends StatelessWidget {
           supportedLocales: AppLanguage.supportedLocales,
           // ignore: deprecated_member_use
           localizationsDelegates: GlobalMaterialLocalizations.delegates,
-          theme: ThemeData(colorSchemeSeed: const Color(0xff176b55), useMaterial3: true),
+          theme: buildPastelCandyTheme(),
           home: cloudReady ? const AuthGate() : const SetupNotice(),
         ),
       );
@@ -417,17 +423,27 @@ class _HomePageState extends State<HomePage> {
   int _refreshTick = 0;
   late AppMode mode = widget.initialMode;
 
-  Future<List<Map<String, dynamic>>> load() async {
+  Future<({List<Map<String, dynamic>> rows, PersonalBudget budget})> load() async {
     final rows = await db
         .from('expenses')
         .select()
         .eq('expense_type', mode.expenseType)
         .order('used_on', ascending: false)
         .order('created_at', ascending: false);
-    return List<Map<String, dynamic>>.from(rows as List);
+    // 개인 모드 전용 고정 지출·월 용돈은 기기 로컬(shared_preferences)에서 읽는다.
+    final budget = await PersonalBudgetStore.instance.load();
+    return (rows: List<Map<String, dynamic>>.from(rows as List), budget: budget);
   }
 
   void _refreshAll() => setState(() => _refreshTick++);
+
+  /// 개인 모드 전용 「고정 지출 & 월 용돈」 화면을 열고, 돌아오면 홈을 새로고침한다.
+  Future<void> _openBudget() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const PersonalBudgetPage()),
+    );
+    if (mounted) _refreshAll();
+  }
 
   Future<void> _openDetail(Map<String, dynamic> expense) async {
     final changed = await Navigator.of(context).push<bool>(
@@ -473,7 +489,7 @@ class _HomePageState extends State<HomePage> {
         ExpensesPage(key: ValueKey('list-${mode.name}'), mode: mode, refreshTick: _refreshTick, onChanged: _refreshAll),
         ReceiptEntryPage(key: ValueKey('entry-${mode.name}'), mode: mode, onChanged: _refreshAll),
         StatisticsPage(key: ValueKey('stats-${mode.name}-$_refreshTick'), mode: mode),
-        const SettingsPage(),
+        SettingsPage(key: ValueKey('settings-${mode.name}'), mode: mode, onBudgetChanged: _refreshAll),
       ];
       return Scaffold(
         appBar: AppBar(
@@ -501,111 +517,252 @@ class _HomePageState extends State<HomePage> {
           ],
         ),
         body: pages[tab],
-        bottomNavigationBar: SafeArea(
-          top: false,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              // 내비게이션 바 바로 위에 작은 배너 광고 1개. 광고가 없으면 공간을 차지하지 않는다.
-              const AdBannerWidget(),
-              NavigationBar(
-                selectedIndex: tab,
-                onDestinationSelected: (v) => setState(() => tab = v),
-                destinations: [
-                  NavigationDestination(icon: const Icon(Icons.home_outlined), label: strings['navHome']),
-                  NavigationDestination(icon: const Icon(Icons.receipt_long), label: strings['navExpenses']),
-                  NavigationDestination(icon: const Icon(Icons.add_circle_outline), label: strings['navEntry']),
-                  NavigationDestination(icon: const Icon(Icons.bar_chart), label: strings['navStats']),
-                  NavigationDestination(icon: const Icon(Icons.settings_outlined), label: strings['navSettings']),
-                ],
-              ),
-            ],
+        bottomNavigationBar: Container(
+          decoration: const BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+            boxShadow: [BoxShadow(color: Color(0x146C6FA8), blurRadius: 16, offset: Offset(0, -4))],
+          ),
+          // 안드로이드 3버튼 내비 바 겹침 방지: SafeArea를 유지한다.
+          child: SafeArea(
+            top: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                // 내비게이션 바 바로 위에 작은 배너 광고 1개. 광고가 없으면 공간을 차지하지 않는다.
+                const AdBannerWidget(),
+                NavigationBar(
+                  backgroundColor: Colors.white,
+                  surfaceTintColor: Colors.transparent,
+                  selectedIndex: tab,
+                  onDestinationSelected: (v) => setState(() => tab = v),
+                  destinations: [
+                    NavigationDestination(icon: const Icon(Icons.home_outlined), selectedIcon: const Icon(Icons.home_rounded), label: strings['navHome']),
+                    NavigationDestination(icon: const Icon(Icons.receipt_long_outlined), selectedIcon: const Icon(Icons.receipt_long_rounded), label: strings['navExpenses']),
+                    NavigationDestination(icon: const Icon(Icons.add_circle_outline_rounded), selectedIcon: const Icon(Icons.add_circle_rounded), label: strings['navEntry']),
+                    NavigationDestination(icon: const Icon(Icons.bar_chart_outlined), selectedIcon: const Icon(Icons.bar_chart_rounded), label: strings['navStats']),
+                    NavigationDestination(icon: const Icon(Icons.settings_outlined), selectedIcon: const Icon(Icons.settings_rounded), label: strings['navSettings']),
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
       );
     },
   );
 
-  Widget _dashboard() => FutureBuilder<List<Map<String, dynamic>>>(
+  Widget _dashboard() => FutureBuilder<({List<Map<String, dynamic>> rows, PersonalBudget budget})>(
     key: ValueKey('dashboard-${mode.name}-$_refreshTick'),
     future: load(),
     builder: (context, snap) {
       final strings = AppStrings.of(context);
       final lang = strings.language;
-      final rows = snap.data ?? [];
-      final month = DateFormat('yyyy-MM').format(DateTime.now());
-      final current = rows.where((r) => (r['used_on'] as String).startsWith(month)).toList();
+      final rows = snap.data?.rows ?? [];
+      final budget = snap.data?.budget ?? PersonalBudget();
+      final now = DateTime.now();
+      final month = yearMonthKey(now);
+      final current = rows.where((r) => (r['used_on']?.toString() ?? '').startsWith(month)).toList();
       final total = current.fold<int>(0, (a, r) => a + ((r['amount'] as num?)?.toInt() ?? 0));
-      return RefreshIndicator(
-        onRefresh: () async => _refreshAll(),
-        child: ListView(
-          padding: const EdgeInsets.all(20),
-          children: [
-            Text(
-              strings.tr('dashboardThisMonthExpense', {'mode': mode.label(strings)}),
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
-            Text('₩${money.format(total)}', style: Theme.of(context).textTheme.headlineLarge),
-            const SizedBox(height: 16),
-            Row(
+      final dailyAverage = dailyAverageSpent(total, now.day);
+      // 최다 지출 분야: 이번 달 금액 합계가 가장 큰 지출 종류.
+      final categoryTotals = <String, int>{};
+      for (final r in current) {
+        final key = normalizeExpenseCategoryKey(r['category']?.toString());
+        categoryTotals[key] = (categoryTotals[key] ?? 0) + ((r['amount'] as num?)?.toInt() ?? 0);
+      }
+      String? topCategory;
+      var topAmount = 0;
+      categoryTotals.forEach((key, value) {
+        if (value > topAmount) {
+          topAmount = value;
+          topCategory = key;
+        }
+      });
+      return Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 720),
+          child: RefreshIndicator(
+            onRefresh: () async => _refreshAll(),
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
               children: [
-                Expanded(
-                  child: _stat(
-                    strings['dashboardThisMonthCount'],
-                    strings.tr('countUnit', {'n': current.length}),
-                    Icons.receipt,
+                _heroCard(strings, total, budget, total),
+                const SizedBox(height: 12),
+                IntrinsicHeight(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(
+                        child: _miniStat(
+                          strings['homeStatReceipts'],
+                          strings.tr('countUnit', {'n': current.length}),
+                          Icons.receipt_long_rounded,
+                          const Color(0xFF5B8DEF),
+                          const Color(0xFFE9EEFF),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: _miniStat(
+                          strings['homeStatDailyAvg'],
+                          formatWon(dailyAverage),
+                          Icons.calendar_today_rounded,
+                          const Color(0xFF3DBE9A),
+                          const Color(0xFFE3F7F1),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: _miniStat(
+                          strings['homeStatTopCategory'],
+                          topCategory == null ? '-' : categoryLabel(topCategory, lang),
+                          topCategory == null ? Icons.category_rounded : expenseCategoryStyle(topCategory).icon,
+                          topCategory == null ? PastelCandy.textSecondary : expenseCategoryStyle(topCategory).color,
+                          topCategory == null ? const Color(0xFFEEF1F6) : expenseCategoryStyle(topCategory).softColor,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
+                const SizedBox(height: 20),
+                Padding(
+                  padding: const EdgeInsets.only(left: 4, bottom: 8),
+                  child: Text(
+                    strings['dashboardRecent'],
+                    style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: PastelCandy.textPrimary),
+                  ),
+                ),
+                if (snap.hasData && rows.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: Text(strings['dashboardEmpty'], style: const TextStyle(color: PastelCandy.textSecondary)),
+                  ),
+                // 최근 지출은 이번 달에 저장된 것뿐 아니라 날짜와 상관없이 최근 5건을 보여 준다.
+                ...rows.take(5).map(_recentTile),
+                if (snap.hasError)
+                  _ErrorView(
+                    message: _localizeGeneralError(
+                      snap.error,
+                      fallback: strings['loadExpensesFailed'],
+                      language: lang,
+                    ),
+                    onRetry: _refreshAll,
+                  ),
               ],
             ),
-            const SizedBox(height: 24),
-            Text(strings['dashboardRecent'], style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-            if (snap.hasData && rows.isEmpty)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                child: Text(strings['dashboardEmpty']),
-              ),
-            // 최근 지출은 이번 달에 저장된 것뿐 아니라 날짜와 상관없이 최근 5건을 보여 준다.
-            ...rows.take(5).map(
-              (r) => ListTile(
-                contentPadding: EdgeInsets.zero,
-                onTap: () => _openDetail(r),
-                leading: Icon(mode == AppMode.company ? Icons.business : Icons.person),
-                title: Text(itemDisplayText(r['purpose']?.toString(), lang)),
-                subtitle: Text(
-                  '${r['used_on']} · ${categoryDisplayLabel(r['category']?.toString(), r['purpose']?.toString(), lang)}',
-                ),
-                trailing: ExpenseTrailing(amount: (r['amount'] as num?)?.toInt() ?? 0),
-              ),
-            ),
-            if (snap.hasError)
-              _ErrorView(
-                message: _localizeGeneralError(
-                  snap.error,
-                  fallback: strings['loadExpensesFailed'],
-                  language: lang,
-                ),
-                onRetry: _refreshAll,
-              ),
-          ],
+          ),
         ),
       );
     },
   );
 
-  Widget _stat(String title, String value, IconData icon) => Card(
-    child: Padding(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(icon),
-          Text(title),
-          Text(value, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+  /// 홈 상단 히어로 카드: 스카이블루→인디고·바이올렛 그라데이션 + 이번 달 총지출 + 촬영 바로가기.
+  /// 개인 모드에서는 남은 용돈 진행 바(월 수입 입력 시 남는 여유 금액까지)를 함께 보여 준다.
+  Widget _heroCard(AppStrings strings, int total, PersonalBudget budget, int spent) => Container(
+    key: const ValueKey('home-hero-card'),
+    padding: const EdgeInsets.all(20),
+    decoration: BoxDecoration(
+      gradient: PastelCandy.heroGradient,
+      borderRadius: BorderRadius.circular(26),
+      boxShadow: const [BoxShadow(color: Color(0x336C63FF), blurRadius: 22, offset: Offset(0, 10))],
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          strings.tr('dashboardThisMonthExpense', {'mode': mode.label(strings)}),
+          style: const TextStyle(color: Color(0xE6FFFFFF), fontSize: 14, fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 6),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Text(
+            '₩${money.format(total)}',
+            style: const TextStyle(color: Colors.white, fontSize: 32, fontWeight: FontWeight.w800, letterSpacing: -0.5),
+          ),
+        ),
+        const SizedBox(height: 14),
+        SizedBox(
+          width: double.infinity,
+          child: FilledButton.icon(
+            key: const ValueKey('home-take-photo-button'),
+            style: FilledButton.styleFrom(
+              backgroundColor: Colors.white,
+              foregroundColor: PastelCandy.heroEnd,
+              padding: const EdgeInsets.symmetric(vertical: 13),
+              elevation: 0,
+            ),
+            onPressed: () => setState(() => tab = 2),
+            icon: const Icon(Icons.camera_alt_rounded, size: 20),
+            label: Text(strings['homeTakePhotoButton'], maxLines: 1, overflow: TextOverflow.ellipsis),
+          ),
+        ),
+        if (mode == AppMode.personal) ...[
+          const SizedBox(height: 14),
+          PersonalBudgetHeroSummary(mode: mode, budget: budget, spent: spent, onTap: _openBudget),
         ],
-      ),
+      ],
     ),
   );
+
+  Widget _miniStat(String title, String value, IconData icon, Color color, Color soft) => Container(
+    padding: const EdgeInsets.all(12),
+    decoration: PastelCandy.cardDecoration(radius: 18),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          width: 32,
+          height: 32,
+          decoration: BoxDecoration(color: soft, shape: BoxShape.circle),
+          child: Icon(icon, size: 18, color: color),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          title,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontSize: 11, color: PastelCandy.textSecondary, fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 2),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Text(
+            value,
+            maxLines: 1,
+            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: PastelCandy.textPrimary),
+          ),
+        ),
+      ],
+    ),
+  );
+
+  Widget _recentTile(Map<String, dynamic> r) {
+    final lang = AppStrings.of(context).language;
+    final category = r['category']?.toString();
+    final rawPurpose = r['purpose']?.toString();
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      decoration: PastelCandy.cardDecoration(radius: 18),
+      child: ListTile(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        onTap: () => _openDetail(r),
+        leading: CategoryAvatar(category: category),
+        title: Text(
+          itemDisplayText(rawPurpose, lang),
+          style: const TextStyle(fontWeight: FontWeight.w700, color: PastelCandy.textPrimary),
+        ),
+        subtitle: Text(
+          '${r['used_on']} · ${categoryDisplayLabel(category, rawPurpose, lang)}',
+          style: const TextStyle(color: PastelCandy.textSecondary, fontSize: 12),
+        ),
+        trailing: ExpenseTrailing(amount: (r['amount'] as num?)?.toInt() ?? 0),
+      ),
+    );
+  }
 }
 
 class ReceiptEntryPage extends StatefulWidget {
@@ -1356,6 +1513,9 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
       _showSnack(context, '${s['savedReceipt']}$outOfMonthHint');
       setState(_resetSingleForm);
       widget.onChanged?.call();
+      // 추천 2: 영수증 저장 성공 카운트 3의 배수 + 쿨타임(3분) 충족 시 전면 광고 1회 노출.
+      // 광고를 못 띄워도 저장은 이미 끝났으므로 조용히 통과한다.
+      unawaited(AdService.instance.onReceiptSaved());
     } on ReceiptSaveException catch (e) {
       if (mounted) _showSnack(context, e.message);
     } catch (e) {
@@ -1422,6 +1582,8 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
         _showSnack(context, '${s.tr('batchSaved', {'n': savedItems.length})}$outOfMonthHint');
         setState(_clearBatchItems);
         widget.onChanged?.call();
+        // 추천 2: 저장 성공 건수가 3의 배수 + 쿨타임(3분) 충족 시 전면 광고 1회 노출.
+        unawaited(AdService.instance.onReceiptSaved(count: savedItems.length));
         return;
       }
       final removed = List<BatchReceiptItem>.from(savedItems);
@@ -1447,6 +1609,9 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
             }) +
             outOfMonthHint,
       );
+      if (savedItems.isNotEmpty) {
+        unawaited(AdService.instance.onReceiptSaved(count: savedItems.length));
+      }
     } catch (e) {
       debugPrint('Batch save error: $e');
       if (mounted) {
@@ -1464,7 +1629,10 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
 
   Widget _buildSingleView(BuildContext context) {
     final s = AppStrings.of(context);
-    return ListView(
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 720),
+        child: ListView(
       padding: const EdgeInsets.all(20),
       children: [
         Text(
@@ -1570,12 +1738,17 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
         const SizedBox(height: 8),
         Text(s['categoryFootnote'], style: const TextStyle(fontSize: 12, color: Colors.grey)),
       ],
+        ),
+      ),
     );
   }
 
   Widget _buildBatchView(BuildContext context) {
     final s = AppStrings.of(context);
-    return ListView(
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 720),
+        child: ListView(
       padding: const EdgeInsets.all(20),
       children: [
         Text(
@@ -1641,6 +1814,8 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
         const SizedBox(height: 8),
         Text(s['batchFootnote'], style: const TextStyle(fontSize: 12, color: Colors.grey)),
       ],
+        ),
+      ),
     );
   }
 
@@ -1810,16 +1985,31 @@ class CategoryChips extends StatelessWidget {
     final current = normalizeExpenseCategoryKey(selected);
     return Wrap(
       spacing: 8,
-      runSpacing: 4,
+      runSpacing: 6,
       children: [
         for (final key in expenseCategoryKeys)
-          ChoiceChip(
-            key: ValueKey('category-chip-$key'),
-            label: Text(categoryLabel(key, s.language)),
-            selected: current == key,
-            onSelected: (enabled && onSelected != null) ? (_) => onSelected!(key) : null,
-          ),
+          _categoryChip(key, current == key, s),
       ],
+    );
+  }
+
+  /// 8종 지출 종류 칩: 지출 종류 고유 파스텔 컬러·아이콘을 적용한다.
+  Widget _categoryChip(String key, bool isSelected, AppStrings s) {
+    final style = expenseCategoryStyle(key);
+    return ChoiceChip(
+      key: ValueKey('category-chip-$key'),
+      avatar: Icon(style.icon, size: 17, color: isSelected ? Colors.white : style.color),
+      showCheckmark: false,
+      label: Text(categoryLabel(key, s.language)),
+      labelStyle: TextStyle(
+        color: isSelected ? Colors.white : style.deepText,
+        fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600,
+      ),
+      selected: isSelected,
+      selectedColor: style.color,
+      backgroundColor: style.softColor,
+      side: BorderSide(color: isSelected ? style.color : style.softColor),
+      onSelected: (enabled && onSelected != null) ? (_) => onSelected!(key) : null,
     );
   }
 }
@@ -1972,11 +2162,14 @@ class ExpenseTrailing extends StatelessWidget {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text('₩${money.format(amount)}'),
+        Text(
+          '₩${money.format(amount)}',
+          style: const TextStyle(fontWeight: FontWeight.w800, color: PastelCandy.textPrimary),
+        ),
         const SizedBox(width: 6),
         Tooltip(
           message: s['editDeleteTooltip'],
-          child: Icon(Icons.edit_outlined, size: 18, color: Theme.of(context).colorScheme.primary),
+          child: const Icon(Icons.edit_outlined, size: 18, color: PastelCandy.primary),
         ),
       ],
     );
@@ -2155,6 +2348,9 @@ class _ExpensesPageState extends State<ExpensesPage> {
       );
       if (!mounted) return;
       _showSnack(context, s['exportSuccess']);
+      // 추천 1: 엑셀 저장/공유 성공 직후, 쿨타임(3분)을 충족하면 전면 광고를 1회 노출한다.
+      // 광고를 못 띄워도 엑셀 저장 흐름은 이미 끝났으므로 조용히 통과한다.
+      unawaited(AdService.instance.onExcelExported());
     } catch (e) {
       debugPrint('Excel export error: $e');
       if (!mounted) return;
@@ -2168,7 +2364,10 @@ class _ExpensesPageState extends State<ExpensesPage> {
   Widget build(BuildContext context) {
     final strings = AppStrings.of(context);
     final lang = strings.language;
-    return Column(
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 720),
+        child: Column(
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
@@ -2266,16 +2465,25 @@ class _ExpensesPageState extends State<ExpensesPage> {
                       (r) {
                         final place = r['place']?.toString() ?? '';
                         final rawPurpose = r['purpose']?.toString();
-                        return ListTile(
-                          onTap: () => _openDetail(r),
-                          leading: Icon(r['expense_type'] == 'company' ? Icons.business : Icons.person),
-                          title: Text(itemDisplayText(rawPurpose, lang)),
-                          subtitle: Text(
-                            '${r['used_on']} · ${r['merchant_name'] ?? ''} · ${categoryDisplayLabel(r['category']?.toString(), rawPurpose, lang)}'
-                            '${place.isEmpty ? '' : strings.tr('placeLine', {'place': place})}',
+                        return Container(
+                          margin: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+                          decoration: PastelCandy.cardDecoration(radius: 16),
+                          child: ListTile(
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                            onTap: () => _openDetail(r),
+                            leading: CategoryAvatar(category: r['category']?.toString()),
+                            title: Text(
+                              itemDisplayText(rawPurpose, lang),
+                              style: const TextStyle(fontWeight: FontWeight.w700, color: PastelCandy.textPrimary),
+                            ),
+                            subtitle: Text(
+                              '${r['used_on']} · ${r['merchant_name'] ?? ''} · ${categoryDisplayLabel(r['category']?.toString(), rawPurpose, lang)}'
+                              '${place.isEmpty ? '' : strings.tr('placeLine', {'place': place})}',
+                              style: const TextStyle(color: PastelCandy.textSecondary, fontSize: 12),
+                            ),
+                            isThreeLine: place.isNotEmpty,
+                            trailing: ExpenseTrailing(amount: (r['amount'] as num?)?.toInt() ?? 0),
                           ),
-                          isThreeLine: place.isNotEmpty,
-                          trailing: ExpenseTrailing(amount: (r['amount'] as num?)?.toInt() ?? 0),
                         );
                       },
                     ),
@@ -2294,6 +2502,8 @@ class _ExpensesPageState extends State<ExpensesPage> {
           ),
         ),
       ],
+        ),
+      ),
     );
   }
 }
@@ -2701,9 +2911,12 @@ class _StatisticsPageState extends State<StatisticsPage> {
       int sumOf(Iterable<Map<String, dynamic>> list) =>
           list.fold<int>(0, (a, r) => a + ((r['amount'] as num?)?.toInt() ?? 0));
       final total = sumOf(filtered);
-      return ListView(
-        padding: const EdgeInsets.all(20),
-        children: [
+      return Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 720),
+          child: ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
           Text(strings['statsTitle'], style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
           const SizedBox(height: 4),
           Text(
@@ -2756,19 +2969,61 @@ class _StatisticsPageState extends State<StatisticsPage> {
             trailing: Text(strings.tr('countUnit', {'n': filtered.length})),
           ),
           const Divider(),
-          Text(strings['statsByCategory'], style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+          Text(strings['statsByCategory'], style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+          const SizedBox(height: 8),
           ...expenseCategoryKeys.map((c) {
             final value = sumOf(filtered.where((r) => normalizeExpenseCategoryKey(r['category']?.toString()) == c));
-            return ListTile(
-              contentPadding: EdgeInsets.zero,
-              title: Text(categoryLabel(c, lang)),
-              trailing: Text('₩${money.format(value)}'),
-            );
+            return _categoryStat(c, value, total, strings);
           }),
-        ],
+            ],
+          ),
+        ),
       );
     },
   );
+
+  /// 지출 종류별 금액과 비중 막대. 지출 종류 고유 파스텔 컬러·아이콘을 적용한다.
+  Widget _categoryStat(String key, int value, int total, AppStrings strings) {
+    final style = expenseCategoryStyle(key);
+    final ratio = total > 0 ? (value / total).clamp(0.0, 1.0).toDouble() : 0.0;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+      decoration: PastelCandy.cardDecoration(radius: 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              CategoryAvatar(category: key, size: 34),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  categoryLabel(key, strings.language),
+                  style: const TextStyle(fontWeight: FontWeight.w700, color: PastelCandy.textPrimary),
+                ),
+              ),
+              Text(
+                '₩${money.format(value)}',
+                style: const TextStyle(fontWeight: FontWeight.w800, color: PastelCandy.textPrimary),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(6),
+            child: LinearProgressIndicator(
+              key: ValueKey('stats-bar-$key'),
+              value: ratio,
+              minHeight: 8,
+              backgroundColor: style.softColor,
+              color: style.color,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class _ErrorView extends StatelessWidget {
@@ -2887,13 +3142,25 @@ class LanguageSettingTile extends StatelessWidget {
 }
 
 class SettingsPage extends StatefulWidget {
-  const SettingsPage({super.key});
+  const SettingsPage({super.key, required this.mode, this.onBudgetChanged});
+
+  /// 개인 모드일 때만 「고정 지출 & 월 용돈」 진입 항목을 보여 준다.
+  final AppMode mode;
+  final VoidCallback? onBudgetChanged;
   @override
   State<SettingsPage> createState() => _SettingsPageState();
 }
 
 class _SettingsPageState extends State<SettingsPage> {
   bool busy = false;
+
+  /// 개인 모드 전용 「고정 지출 & 월 용돈」 관리 화면을 연다.
+  Future<void> _openBudget() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const PersonalBudgetPage()),
+    );
+    widget.onBudgetChanged?.call();
+  }
 
   Future<_Credentials?> _askCredentials({
     required String title,
@@ -2970,7 +3237,10 @@ class _SettingsPageState extends State<SettingsPage> {
       final isAnonymous = user?.isAnonymous ?? true;
       final email = user?.email;
       final hasEmail = email != null && email.isNotEmpty;
-      return ListView(
+      return Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 720),
+          child: ListView(
         padding: const EdgeInsets.all(20),
         children: [
           Text(s['settingsTitle'], style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
@@ -2978,6 +3248,11 @@ class _SettingsPageState extends State<SettingsPage> {
           // 설정 맨 위: 언어 / Language — 누르면 세로 목록(바텀시트)으로 언어를 고른다.
           const LanguageSettingTile(),
           const Divider(height: 24),
+          // 개인 모드 전용: 고정 지출 & 월 용돈 진입 (회사 모드에서는 절대 노출하지 않는다).
+          if (widget.mode == AppMode.personal) ...[
+            PersonalBudgetEntryTile(mode: widget.mode, onTap: _openBudget),
+            const Divider(height: 24),
+          ],
           Text(s['cloudBackupTitle'], style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
           if (isAnonymous) ...[
@@ -3017,6 +3292,8 @@ class _SettingsPageState extends State<SettingsPage> {
           ListTile(leading: const Icon(Icons.lock), title: Text(s['protectionTitle']), subtitle: Text(s['protectionSubtitle'])),
           ListTile(leading: const Icon(Icons.info_outline), title: Text(s['appVersionTitle']), subtitle: Text(s['appVersionSubtitle'])),
         ],
+          ),
+        ),
       );
     },
   );
@@ -3100,4 +3377,970 @@ class _AccountDialogState extends State<_AccountDialog> {
       ],
     );
   }
+}
+
+// ===========================================================================
+// 개인 모드 전용: 「고정 지출 & 월 용돈」
+// - 회사 모드에서는 절대 노출하지 않고 개인 모드에서만 보인다.
+// - 저장은 기기 로컬(shared_preferences JSON, lib/personal_budget.dart)만 쓴다.
+// ===========================================================================
+
+/// 홈 히어로 카드 안에 들어가는 남은 용돈 요약 패널(개인 모드 전용).
+/// 탭하면 [고정 지출 & 월 용돈] 관리 화면으로 바로 이동한다.
+class PersonalBudgetHeroSummary extends StatelessWidget {
+  const PersonalBudgetHeroSummary({
+    super.key,
+    required this.mode,
+    required this.budget,
+    required this.spent,
+    required this.onTap,
+  });
+
+  final AppMode mode;
+  final PersonalBudget budget;
+
+  /// 이번 달 개인 영수증 지출 합계.
+  final int spent;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    // 회사 모드에서는 남은 용돈 패널을 절대 노출하지 않는다.
+    if (mode != AppMode.personal) return const SizedBox.shrink();
+    final s = AppStrings.of(context);
+    final hasAllowance = budget.hasAllowance;
+    final remaining = budget.remainingAllowance(spent);
+    final over = budget.overspendAmount(spent);
+    final ratio = budget.allowanceUsageRatio(spent);
+    final percent = hasAllowance ? (spent / budget.monthlyAllowance * 100).round() : 0;
+    final balance = budget.monthlyBalance;
+    const white70 = Color(0xBFFFFFFF);
+
+    return GestureDetector(
+      key: const ValueKey('personal-budget-hero'),
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: Colors.white.withAlpha(38),
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: Colors.white.withAlpha(56)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (!hasAllowance)
+              Row(
+                children: [
+                  const Icon(Icons.savings_rounded, color: Colors.white, size: 20),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      s['allowanceNotSetHint'],
+                      style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  const Icon(Icons.chevron_right, color: Colors.white),
+                ],
+              )
+            else ...[
+              Row(
+                children: [
+                  const Icon(Icons.savings_rounded, color: Colors.white, size: 18),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      s['remainingAllowanceLabel'],
+                      style: const TextStyle(color: white70, fontSize: 13, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  Text(
+                    formatWon(remaining),
+                    key: const ValueKey('home-remaining-allowance'),
+                    style: TextStyle(
+                      color: over > 0 ? const Color(0xFFFFD1D6) : Colors.white,
+                      fontSize: 19,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  const SizedBox(width: 2),
+                  const Icon(Icons.chevron_right, color: Colors.white, size: 20),
+                ],
+              ),
+              const SizedBox(height: 8),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: LinearProgressIndicator(
+                  key: const ValueKey('home-allowance-progress'),
+                  value: ratio,
+                  minHeight: 9,
+                  backgroundColor: Colors.white.withAlpha(70),
+                  color: over > 0 ? PastelCandy.danger : Colors.white,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      s.tr('allowanceUsedSummary', {'percent': percent, 'spent': money.format(spent)}),
+                      style: const TextStyle(color: white70, fontSize: 11),
+                    ),
+                  ),
+                  if (over > 0)
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: PastelCandy.danger,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Text(
+                        s.tr('allowanceOverAmount', {'amount': money.format(over)}),
+                        style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w800),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+            // 월 수입을 입력해 둔 경우에만 남는 여유 금액을 보여 준다(비어 있으면 숨김).
+            if (balance != null) ...[
+              const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: Colors.white.withAlpha(28),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        s['monthlyBalanceLabel'],
+                        style: const TextStyle(color: white70, fontSize: 11, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                    Text(
+                      formatWon(balance),
+                      key: const ValueKey('home-monthly-balance'),
+                      style: TextStyle(
+                        color: balance < 0 ? const Color(0xFFFFD1D6) : Colors.white,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 설정 화면의 「고정 지출 & 월 용돈」 진입 항목. 개인 모드에서만 보인다.
+class PersonalBudgetEntryTile extends StatelessWidget {
+  const PersonalBudgetEntryTile({super.key, required this.mode, required this.onTap});
+
+  final AppMode mode;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    if (mode != AppMode.personal) return const SizedBox.shrink();
+    final s = AppStrings.of(context);
+    return ListTile(
+      key: const ValueKey('personal-budget-entry'),
+      contentPadding: EdgeInsets.zero,
+      leading: Container(
+        width: 40,
+        height: 40,
+        decoration: BoxDecoration(
+          color: const Color(0xFFF0EBFF),
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: const Icon(Icons.savings_rounded, color: Color(0xFF7C5CFA)),
+      ),
+      title: Text(s['budgetEntryTitle']),
+      subtitle: Text(s['budgetEntrySubtitle']),
+      trailing: const Icon(Icons.chevron_right),
+      onTap: onTap,
+    );
+  }
+}
+
+/// 개인 모드 전용 「고정 지출 & 월 용돈」 관리 화면.
+///
+/// - 월 용돈을 입력하면 이번 달 개인 영수증 지출 합계가 실시간으로 차감된다.
+/// - 고정 지출은 큰 항목(그룹)을 추가하고, 단일 금액 또는 세부 항목(작은 항목)으로 나눈다.
+/// - 큰 항목 합계는 세부 항목이 있으면 작은 항목들의 합, 단일 항목이면 해당 금액으로 자동 계산된다.
+class PersonalBudgetPage extends StatefulWidget {
+  const PersonalBudgetPage({super.key, this.spentLoaderOverride, this.onChanged});
+
+  /// 위젯 테스트에서 실제 서버 없이 이번 달 지출 합계를 고정할 때 사용한다.
+  final Future<int> Function()? spentLoaderOverride;
+
+  /// 예산이 바뀌었을 때 부모(홈)에게 알린다.
+  final VoidCallback? onChanged;
+
+  @override
+  State<PersonalBudgetPage> createState() => _PersonalBudgetPageState();
+}
+
+class _PersonalBudgetPageState extends State<PersonalBudgetPage> {
+  PersonalBudget _budget = PersonalBudget();
+  bool _loading = true;
+  int _spent = 0;
+  int _idSeed = 0;
+  final Set<String> _expanded = {};
+  final TextEditingController _allowance = TextEditingController();
+  final TextEditingController _income = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _allowance.dispose();
+    _income.dispose();
+    super.dispose();
+  }
+
+  /// 이번 달(`YYYY-MM`) 개인 영수증 지출 합계를 불러온다.
+  Future<int> _loadMonthlySpent() async {
+    final now = DateTime.now();
+    final first = DateTime(now.year, now.month, 1);
+    final last = DateTime(now.year, now.month + 1, 0);
+    String d(DateTime x) => DateFormat('yyyy-MM-dd').format(x);
+    final rows = await db
+        .from('expenses')
+        .select('amount')
+        .eq('expense_type', 'personal')
+        .gte('used_on', d(first))
+        .lte('used_on', d(last));
+    var total = 0;
+    for (final row in (rows as List)) {
+      total += ((row as Map)['amount'] as num?)?.toInt() ?? 0;
+    }
+    return total;
+  }
+
+  Future<void> _load() async {
+    final budget = await PersonalBudgetStore.instance.load();
+    var spent = 0;
+    try {
+      spent = await (widget.spentLoaderOverride ?? _loadMonthlySpent)();
+    } catch (e) {
+      debugPrint('PersonalBudget spent load error: $e');
+    }
+    if (!mounted) return;
+    setState(() {
+      _budget = budget;
+      _spent = spent;
+      _allowance.text = budget.monthlyAllowance > 0 ? money.format(budget.monthlyAllowance) : '';
+      _income.text = budget.monthlyIncome != null && budget.monthlyIncome! > 0
+          ? money.format(budget.monthlyIncome!)
+          : '';
+      _loading = false;
+    });
+  }
+
+  String _newId() => '${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}-${_idSeed++}';
+
+  Future<void> _persist() async {
+    await PersonalBudgetStore.instance.save(_budget);
+    widget.onChanged?.call();
+  }
+
+  void _onAllowanceChanged(String text) {
+    final value = int.tryParse(text.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
+    setState(() => _budget.monthlyAllowance = value);
+    unawaited(_persist());
+  }
+
+  void _onIncomeChanged(String text) {
+    final digits = text.replaceAll(RegExp(r'[^0-9]'), '');
+    setState(() => _budget.monthlyIncome = digits.isEmpty ? null : int.tryParse(digits));
+    unawaited(_persist());
+  }
+
+  // ------------------------------------------------------------ 고정 지출 편집
+
+  Future<void> _editGroup([FixedExpenseGroup? existing]) async {
+    final s = AppStrings.of(context);
+    final wasDetail = existing != null && (existing.useItems || existing.items.isNotEmpty);
+    final nameController = TextEditingController(text: existing?.name ?? '');
+    final amountController = TextEditingController(
+      text: existing != null && !wasDetail && existing.amount > 0 ? money.format(existing.amount) : '',
+    );
+    final noteController = TextEditingController(text: existing?.note ?? '');
+    var useItems = wasDetail;
+    String? error;
+
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) => AlertDialog(
+          title: Text(existing == null ? s['fixedExpenseAddGroupTitle'] : s['fixedExpenseEditGroupTitle']),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  key: const ValueKey('group-name-field'),
+                  controller: nameController,
+                  decoration: InputDecoration(
+                    labelText: s['fixedExpenseNameLabel'],
+                    hintText: s['fixedExpenseNameHint'],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                SegmentedButton<bool>(
+                  key: const ValueKey('group-mode-toggle'),
+                  showSelectedIcon: false,
+                  segments: [
+                    ButtonSegment(
+                      value: false,
+                      label: Text(s['fixedExpenseModeSingle'], maxLines: 1, overflow: TextOverflow.ellipsis),
+                    ),
+                    ButtonSegment(
+                      value: true,
+                      label: Text(s['fixedExpenseModeDetail'], maxLines: 1, overflow: TextOverflow.ellipsis),
+                    ),
+                  ],
+                  selected: {useItems},
+                  onSelectionChanged: (v) => setDialogState(() => useItems = v.first),
+                ),
+                if (!useItems) ...[
+                  const SizedBox(height: 12),
+                  TextField(
+                    key: const ValueKey('group-amount-field'),
+                    controller: amountController,
+                    keyboardType: TextInputType.number,
+                    decoration: InputDecoration(
+                      labelText: s['fixedExpenseAmountLabel'],
+                      hintText: s['fixedExpenseAmountHint'],
+                    ),
+                  ),
+                ] else ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    s['fixedExpenseDetailModeHint'],
+                    style: const TextStyle(fontSize: 12, color: PastelCandy.textSecondary),
+                  ),
+                ],
+                const SizedBox(height: 12),
+                TextField(
+                  key: const ValueKey('group-note-field'),
+                  controller: noteController,
+                  decoration: InputDecoration(
+                    labelText: s['fixedExpenseNoteLabel'],
+                    hintText: s['fixedExpenseNoteHint'],
+                  ),
+                ),
+                if (error != null) ...[
+                  const SizedBox(height: 8),
+                  Text(error!, style: const TextStyle(color: PastelCandy.danger, fontSize: 12)),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: Text(s['cancel']),
+            ),
+            FilledButton(
+              key: const ValueKey('group-save-button'),
+              onPressed: () {
+                final name = nameController.text.trim();
+                final amount = int.tryParse(amountController.text.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
+                if (name.isEmpty) {
+                  setDialogState(() => error = s['fixedExpenseNameRequired']);
+                  return;
+                }
+                if (!useItems && amount <= 0) {
+                  setDialogState(() => error = s['fixedExpenseAmountRequired']);
+                  return;
+                }
+                Navigator.of(dialogContext).pop(true);
+              },
+              child: Text(s['saveAction']),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    final name = nameController.text.trim();
+    final amount = int.tryParse(amountController.text.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
+    final note = noteController.text.trim();
+    final mode = useItems;
+    // 다이얼로그 닫힘 애니메이션이 끝나기 전에 컨트롤러를 dispose하면
+    // TextField가 dispose된 ChangeNotifier를 건드릴 수 있어 여기서는 정리하지 않는다.
+    if (saved != true || !mounted) return;
+    setState(() {
+      if (existing == null) {
+        final group = FixedExpenseGroup(
+          id: _newId(),
+          name: name,
+          amount: mode ? 0 : amount,
+          note: note,
+          useItems: mode,
+        );
+        _budget.groups.add(group);
+        _expanded.add(group.id);
+      } else {
+        existing.name = name;
+        existing.note = note;
+        existing.useItems = mode;
+        existing.amount = mode ? 0 : amount;
+        _expanded.add(existing.id);
+      }
+    });
+    await _persist();
+  }
+
+  Future<void> _editItem(FixedExpenseGroup group, [FixedExpenseItem? existing]) async {
+    final s = AppStrings.of(context);
+    final nameController = TextEditingController(text: existing?.name ?? '');
+    final amountController = TextEditingController(
+      text: existing != null && existing.amount > 0 ? money.format(existing.amount) : '',
+    );
+    final noteController = TextEditingController(text: existing?.note ?? '');
+    String? error;
+
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) => AlertDialog(
+          title: Text(existing == null ? s['fixedExpenseAddItemTitle'] : s['fixedExpenseEditItemTitle']),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  key: const ValueKey('item-name-field'),
+                  controller: nameController,
+                  decoration: InputDecoration(
+                    labelText: s['fixedExpenseNameLabel'],
+                    hintText: s['fixedExpenseItemNameHint'],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  key: const ValueKey('item-amount-field'),
+                  controller: amountController,
+                  keyboardType: TextInputType.number,
+                  decoration: InputDecoration(
+                    labelText: s['fixedExpenseAmountLabel'],
+                    hintText: s['fixedExpenseAmountHint'],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  key: const ValueKey('item-note-field'),
+                  controller: noteController,
+                  decoration: InputDecoration(
+                    labelText: s['fixedExpenseNoteLabel'],
+                    hintText: s['fixedExpenseItemNoteHint'],
+                  ),
+                ),
+                if (error != null) ...[
+                  const SizedBox(height: 8),
+                  Text(error!, style: const TextStyle(color: PastelCandy.danger, fontSize: 12)),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: Text(s['cancel']),
+            ),
+            FilledButton(
+              key: const ValueKey('item-save-button'),
+              onPressed: () {
+                final name = nameController.text.trim();
+                final amount = int.tryParse(amountController.text.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
+                if (name.isEmpty) {
+                  setDialogState(() => error = s['fixedExpenseNameRequired']);
+                  return;
+                }
+                if (amount <= 0) {
+                  setDialogState(() => error = s['fixedExpenseAmountRequired']);
+                  return;
+                }
+                Navigator.of(dialogContext).pop(true);
+              },
+              child: Text(s['saveAction']),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    final name = nameController.text.trim();
+    final amount = int.tryParse(amountController.text.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
+    final note = noteController.text.trim();
+    // 다이얼로그 닫힘 애니메이션 중 TextField가 컨트롤러를 건드리지 않도록 dispose하지 않는다.
+    if (saved != true || !mounted) return;
+    setState(() {
+      if (existing == null) {
+        group.items.add(FixedExpenseItem(id: _newId(), name: name, amount: amount, note: note));
+      } else {
+        existing.name = name;
+        existing.amount = amount;
+        existing.note = note;
+      }
+      _expanded.add(group.id);
+    });
+    await _persist();
+  }
+
+  Future<void> _deleteGroup(FixedExpenseGroup group) async {
+    final s = AppStrings.of(context);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(s['fixedExpenseDeleteTitle']),
+        content: Text(s.tr('fixedExpenseDeleteConfirm', {'name': group.name})),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(dialogContext).pop(false), child: Text(s['cancel'])),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: PastelCandy.danger),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(s['delete']),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() {
+      _budget.groups.remove(group);
+      _expanded.remove(group.id);
+    });
+    await _persist();
+  }
+
+  Future<void> _deleteItem(FixedExpenseGroup group, FixedExpenseItem item) async {
+    final s = AppStrings.of(context);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(s['fixedExpenseDeleteTitle']),
+        content: Text(s.tr('fixedExpenseDeleteItemConfirm', {'name': item.name})),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(dialogContext).pop(false), child: Text(s['cancel'])),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: PastelCandy.danger),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(s['delete']),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => group.items.remove(item));
+    await _persist();
+  }
+
+  // ------------------------------------------------------------------ 화면
+
+  @override
+  Widget build(BuildContext context) {
+    final s = AppStrings.of(context);
+    return Scaffold(
+      appBar: AppBar(title: Text(s['budgetPageTitle'])),
+      body: SafeArea(
+        child: _loading
+            ? const Center(child: CircularProgressIndicator())
+            : Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 720),
+                  child: ListView(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+                    children: [
+                      _summaryCard(s),
+                      const SizedBox(height: 20),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              s['fixedExpenseTitle'],
+                              style: const TextStyle(
+                                fontSize: 18,
+                                fontWeight: FontWeight.w800,
+                                color: PastelCandy.textPrimary,
+                              ),
+                            ),
+                          ),
+                          FilledButton.icon(
+                            key: const ValueKey('add-group-button'),
+                            onPressed: () => _editGroup(),
+                            icon: const Icon(Icons.add, size: 18),
+                            label: Text(s['fixedExpenseAdd']),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      if (_budget.groups.isEmpty)
+                        Container(
+                          padding: const EdgeInsets.all(20),
+                          decoration: PastelCandy.cardDecoration(radius: 18),
+                          child: Text(
+                            s['fixedExpenseEmpty'],
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(color: PastelCandy.textSecondary),
+                          ),
+                        ),
+                      ..._budget.groups.map((group) => _groupCard(group, s)),
+                    ],
+                  ),
+                ),
+              ),
+      ),
+    );
+  }
+
+  /// 상단 요약·설정 카드: 월 용돈, 남은 용돈 진행 바, 월 수입(선택), 고정 지출 총액.
+  Widget _summaryCard(AppStrings s) {
+    final hasAllowance = _budget.hasAllowance;
+    final remaining = _budget.remainingAllowance(_spent);
+    final over = _budget.overspendAmount(_spent);
+    final ratio = _budget.allowanceUsageRatio(_spent);
+    final percent = hasAllowance ? (_spent / _budget.monthlyAllowance * 100).round() : 0;
+    final balance = _budget.monthlyBalance;
+    const white = Colors.white;
+    const white70 = Color(0xBFFFFFFF);
+    const white60 = Color(0x99FFFFFF);
+
+    InputDecoration heroFieldDecoration(String hint) => InputDecoration(
+      hintText: hint,
+      hintStyle: const TextStyle(color: white60, fontWeight: FontWeight.w500),
+      prefixText: '₩ ',
+      prefixStyle: const TextStyle(color: white, fontSize: 18, fontWeight: FontWeight.w700),
+      filled: true,
+      fillColor: Colors.white.withAlpha(38),
+      isDense: true,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
+      enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: const BorderSide(color: Colors.white, width: 1.5),
+      ),
+    );
+
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        gradient: PastelCandy.heroGradient,
+        borderRadius: BorderRadius.circular(24),
+        boxShadow: const [BoxShadow(color: Color(0x336C63FF), blurRadius: 22, offset: Offset(0, 10))],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(s['allowanceInputLabel'], style: const TextStyle(color: white70, fontSize: 12, fontWeight: FontWeight.w600)),
+          const SizedBox(height: 6),
+          TextField(
+            key: const ValueKey('allowance-field'),
+            controller: _allowance,
+            keyboardType: TextInputType.number,
+            onChanged: _onAllowanceChanged,
+            style: const TextStyle(color: white, fontSize: 22, fontWeight: FontWeight.w800),
+            decoration: heroFieldDecoration(s['allowanceHint']),
+          ),
+          const SizedBox(height: 14),
+          if (!hasAllowance)
+            Text(s['allowanceNotSetHint'], style: const TextStyle(color: white70, fontSize: 12))
+          else ...[
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    s['remainingAllowanceLabel'],
+                    style: const TextStyle(color: white70, fontSize: 14, fontWeight: FontWeight.w600),
+                  ),
+                ),
+                Text(
+                  formatWon(remaining),
+                  key: const ValueKey('remaining-allowance-amount'),
+                  style: TextStyle(
+                    color: over > 0 ? const Color(0xFFFFD1D6) : white,
+                    fontSize: 20,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: LinearProgressIndicator(
+                key: const ValueKey('allowance-progress'),
+                value: ratio,
+                minHeight: 10,
+                backgroundColor: Colors.white.withAlpha(70),
+                color: over > 0 ? PastelCandy.danger : white,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    s.tr('allowanceUsedSummary', {'percent': percent, 'spent': money.format(_spent)}),
+                    style: const TextStyle(color: white70, fontSize: 12),
+                  ),
+                ),
+                if (over > 0)
+                  Container(
+                    key: const ValueKey('allowance-over-badge'),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(color: PastelCandy.danger, borderRadius: BorderRadius.circular(10)),
+                    child: Text(
+                      s.tr('allowanceOverAmount', {'amount': money.format(over)}),
+                      style: const TextStyle(color: white, fontSize: 12, fontWeight: FontWeight.w800),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+          const SizedBox(height: 16),
+          Text(s['monthlyIncomeLabel'], style: const TextStyle(color: white70, fontSize: 12, fontWeight: FontWeight.w600)),
+          const SizedBox(height: 6),
+          TextField(
+            key: const ValueKey('income-field'),
+            controller: _income,
+            keyboardType: TextInputType.number,
+            onChanged: _onIncomeChanged,
+            style: const TextStyle(color: white, fontSize: 16, fontWeight: FontWeight.w700),
+            decoration: heroFieldDecoration(s['monthlyIncomeHint']),
+          ),
+          if (balance != null) ...[
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    s['monthlyBalanceLabel'],
+                    style: const TextStyle(color: white70, fontSize: 13, fontWeight: FontWeight.w600),
+                  ),
+                ),
+                Text(
+                  formatWon(balance),
+                  key: const ValueKey('monthly-balance-amount'),
+                  style: TextStyle(
+                    color: balance < 0 ? const Color(0xFFFFD1D6) : white,
+                    fontSize: 17,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ],
+            ),
+          ],
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  s['fixedExpenseTotalLabel'],
+                  style: const TextStyle(color: white70, fontSize: 13, fontWeight: FontWeight.w600),
+                ),
+              ),
+              Text(
+                formatWon(_budget.fixedExpenseTotal),
+                key: const ValueKey('fixed-total-amount'),
+                style: const TextStyle(color: white, fontSize: 17, fontWeight: FontWeight.w800),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _groupCard(FixedExpenseGroup group, AppStrings s) {
+    final expanded = _expanded.contains(group.id);
+    final detailMode = group.useItems || group.hasItems;
+    return Container(
+      key: ValueKey('group-card-${group.id}'),
+      margin: const EdgeInsets.only(bottom: 10),
+      decoration: PastelCandy.cardDecoration(radius: 20),
+      child: Column(
+        children: [
+          InkWell(
+            borderRadius: BorderRadius.circular(20),
+            onTap: () => setState(() {
+              if (expanded) {
+                _expanded.remove(group.id);
+              } else {
+                _expanded.add(group.id);
+              }
+            }),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
+              child: Row(
+                children: [
+                  Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(color: const Color(0xFFF0EBFF), borderRadius: BorderRadius.circular(14)),
+                    child: const Icon(Icons.receipt_long_rounded, color: Color(0xFF9B7EDE), size: 20),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          group.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15, color: PastelCandy.textPrimary),
+                        ),
+                        Text(
+                          detailMode
+                              ? s.tr('fixedExpenseDetailCount', {'n': group.items.length})
+                              : s['fixedExpenseSingleModeShort'],
+                          style: const TextStyle(fontSize: 11, color: PastelCandy.textSecondary),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Text(
+                    formatWon(group.total),
+                    style: const TextStyle(fontWeight: FontWeight.w800, color: PastelCandy.textPrimary),
+                  ),
+                  IconButton(
+                    key: ValueKey('edit-group-${group.id}'),
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.all(4),
+                    constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+                    tooltip: s['editAction'],
+                    onPressed: () => _editGroup(group),
+                    icon: const Icon(Icons.edit_outlined, size: 18),
+                  ),
+                  IconButton(
+                    key: ValueKey('delete-group-${group.id}'),
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.all(4),
+                    constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+                    tooltip: s['delete'],
+                    onPressed: () => _deleteGroup(group),
+                    icon: const Icon(Icons.delete_outline, size: 18, color: PastelCandy.danger),
+                  ),
+                  Icon(
+                    expanded ? Icons.expand_less_rounded : Icons.expand_more_rounded,
+                    color: PastelCandy.textSecondary,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (expanded)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Divider(color: PastelCandy.border, height: 1),
+                  if (detailMode) ...[
+                    ...group.items.map((item) => _itemRow(group, item, s)),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton.icon(
+                        key: ValueKey('add-item-${group.id}'),
+                        onPressed: () => _editItem(group),
+                        icon: const Icon(Icons.add, size: 18),
+                        label: Text(s['fixedExpenseAddItem']),
+                      ),
+                    ),
+                  ] else ...[
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 10),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              group.note.isEmpty ? s['fixedExpenseNoNote'] : group.note,
+                              style: const TextStyle(fontSize: 12, color: PastelCandy.textSecondary),
+                            ),
+                          ),
+                          Text(
+                            s['fixedExpenseSingleMode'],
+                            style: const TextStyle(fontSize: 12, color: PastelCandy.textSecondary),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _itemRow(FixedExpenseGroup group, FixedExpenseItem item, AppStrings s) => Padding(
+    key: ValueKey('item-row-${item.id}'),
+    padding: const EdgeInsets.symmetric(vertical: 4),
+    child: Row(
+      children: [
+        Container(
+          width: 8,
+          height: 8,
+          decoration: const BoxDecoration(color: Color(0xFF9B7EDE), shape: BoxShape.circle),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                item.name,
+                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14, color: PastelCandy.textPrimary),
+              ),
+              if (item.note.isNotEmpty)
+                Text(item.note, style: const TextStyle(fontSize: 11, color: PastelCandy.textSecondary)),
+            ],
+          ),
+        ),
+        Text(
+          formatWon(item.amount),
+          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: PastelCandy.textPrimary),
+        ),
+        IconButton(
+          key: ValueKey('edit-item-${item.id}'),
+          visualDensity: VisualDensity.compact,
+          padding: const EdgeInsets.all(4),
+          constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+          tooltip: s['editAction'],
+          onPressed: () => _editItem(group, item),
+          icon: const Icon(Icons.edit_outlined, size: 16),
+        ),
+        IconButton(
+          key: ValueKey('delete-item-${item.id}'),
+          visualDensity: VisualDensity.compact,
+          padding: const EdgeInsets.all(4),
+          constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+          tooltip: s['delete'],
+          onPressed: () => _deleteItem(group, item),
+          icon: const Icon(Icons.delete_outline, size: 16, color: PastelCandy.danger),
+        ),
+      ],
+    ),
+  );
 }

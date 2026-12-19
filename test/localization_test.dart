@@ -100,6 +100,10 @@ void main() {
     });
 
     test('3개 언어 핵심 UI 문구가 서로 다르게 번역돼 있다', () {
+      expect(AppStrings.korean['appTitle'], '영수증 지갑');
+      expect(AppStrings.english['appTitle'], 'Receipt Wallet');
+      expect(AppStrings.japanese['appTitle'], 'レシート財布');
+
       expect(AppStrings.korean['fieldItem'], '품목');
       expect(AppStrings.english['fieldItem'], 'Item');
       expect(AppStrings.japanese['fieldItem'], '品目');

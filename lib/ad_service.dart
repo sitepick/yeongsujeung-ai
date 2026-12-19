@@ -1,8 +1,9 @@
-/// AdMob(Google Mobile Ads) 보상형·배너 광고 서비스.
+/// AdMob(Google Mobile Ads) 보상형·배너·전면 광고 서비스.
 ///
 /// - 보상형 광고: `✨ AI 정밀 판독` 버튼을 누르면 시청하고, 시청 완료(onUserEarnedReward)
 ///   시점에 정밀 판독을 진행한다.
 /// - 배너 광고: 홈 화면 내비게이션 바 바로 위에 작은 배너 1개를 표시한다.
+/// - 전면 광고: 엑셀 저장 완료 직후와 영수증 저장 3회마다(최소 3분 간격 쿨타임) 1회 노출한다.
 /// - 광고 로드 실패·미지원 환경·위젯 테스트에서는 플러그인을 호출하지 않고 안전하게 넘어간다.
 library;
 
@@ -15,6 +16,8 @@ import 'package:flutter/foundation.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
+
+import 'interstitial_policy.dart';
 
 // ---------------------------------------------------------------------------
 // 광고 단위 ID (빌드 모드 자동 분기)
@@ -44,6 +47,12 @@ const String kAdMobReleaseBannerUnitId = 'ca-app-pub-1498809733418152/1364965125
 /// 실제 AdMob 보상형 광고 단위 ID (`AI 정밀 판독`, 릴리즈 빌드 전용).
 const String kAdMobReleaseRewardedUnitId = 'ca-app-pub-1498809733418152/6255852237';
 
+/// Google 공식 Android 테스트 전면 광고 단위 ID (디버그·프로파일 빌드용).
+const String kAdMobTestInterstitialUnitId = 'ca-app-pub-3940256099942544/1033173712';
+
+/// 실제 AdMob 전면 광고 단위 ID (릴리즈 빌드 전용).
+const String kAdMobReleaseInterstitialUnitId = 'ca-app-pub-1498809733418152/3436236871';
+
 /// 현재 빌드 모드에 맞는 배너 광고 단위 ID.
 /// 릴리즈 빌드에서만 실제 ID를 쓰고, 디버그·프로파일 빌드에서는 테스트 ID를 쓴다.
 const String kAdMobBannerUnitId =
@@ -53,6 +62,11 @@ const String kAdMobBannerUnitId =
 /// 릴리즈 빌드에서만 실제 ID를 쓰고, 디버그·프로파일 빌드에서는 테스트 ID를 쓴다.
 const String kAdMobRewardedUnitId =
     kReleaseMode ? kAdMobReleaseRewardedUnitId : kAdMobTestRewardedUnitId;
+
+/// 현재 빌드 모드에 맞는 전면 광고 단위 ID.
+/// 릴리즈 빌드에서만 실제 ID를 쓰고, 디버그·프로파일 빌드에서는 테스트 ID를 쓴다.
+const String kAdMobInterstitialUnitId =
+    kReleaseMode ? kAdMobReleaseInterstitialUnitId : kAdMobTestInterstitialUnitId;
 
 /// 보상형 광고 시청 결과.
 enum RewardedAdResult {
@@ -75,11 +89,28 @@ class AdService {
   @visibleForTesting
   static Future<RewardedAdResult> Function()? showRewardedAdOverride;
 
+  /// 위젯 테스트에서 전면 광고 노출 여부(true=노출됨)를 흉내 낼 때 사용한다.
+  @visibleForTesting
+  static Future<bool> Function()? showInterstitialOverride;
+
+  /// 전면 광고 쿨타임(3분)·영수증 저장 3회 카운트 상태.
+  static final InterstitialPolicy interstitialPolicy = InterstitialPolicy();
+
+  /// 테스트 사이에 전면 광고 상태(쿨타임·저장 횟수)를 초기화한다.
+  @visibleForTesting
+  static void resetInterstitialForTest() {
+    interstitialPolicy.reset();
+    showInterstitialOverride = null;
+  }
+
   bool _initialized = false;
   Future<void>? _initializing;
   RewardedAd? _rewardedAd;
   bool _loadingRewarded = false;
   final List<Completer<bool>> _rewardWaiters = [];
+  InterstitialAd? _interstitialAd;
+  bool _loadingInterstitial = false;
+  bool _showingInterstitial = false;
 
   /// 위젯 테스트(flutter test) 실행 중인지 확인한다.
   /// 테스트에서는 광고 플러그인을 호출하지 않아야 앱과 테스트가 멈추지 않는다.
@@ -113,6 +144,7 @@ class AdService {
       await MobileAds.instance.initialize();
       _initialized = true;
       preloadRewardedAd();
+      preloadInterstitialAd();
     } catch (error) {
       debugPrint('AdMob init error: $error');
     } finally {
@@ -160,6 +192,119 @@ class AdService {
     _rewardWaiters.clear();
     for (final waiter in waiters) {
       if (!waiter.isCompleted) waiter.complete(loaded);
+    }
+  }
+
+  // ------------------------------------------------------------------ 전면 광고
+
+  /// 전면 광고를 미리 불러 둔다. 이미 준비됐거나 로딩 중이면 아무 일도 하지 않는다.
+  void preloadInterstitialAd() {
+    if (!adsAvailable || _initialized == false) return;
+    if (_interstitialAd != null || _loadingInterstitial || _showingInterstitial) return;
+    _loadingInterstitial = true;
+    unawaited(_loadInterstitial());
+  }
+
+  Future<void> _loadInterstitial() async {
+    try {
+      await InterstitialAd.load(
+        adUnitId: kAdMobInterstitialUnitId,
+        request: const AdRequest(),
+        adLoadCallback: InterstitialAdLoadCallback(
+          onAdLoaded: (ad) {
+            _loadingInterstitial = false;
+            _interstitialAd = ad;
+            debugPrint('Interstitial ad ready');
+          },
+          onAdFailedToLoad: (error) {
+            _loadingInterstitial = false;
+            debugPrint('Interstitial ad load failed: ${error.code} ${error.message}');
+          },
+        ),
+      );
+    } catch (error) {
+      _loadingInterstitial = false;
+      debugPrint('Interstitial ad load error: $error');
+    }
+  }
+
+  /// 전면 광고를 표시하고 실제로 노출됐는지 돌려준다.
+  /// 로드 실패·오프라인·미지원 환경·아직 로드 전이면 기다리지 않고 바로 false를 돌려줘
+  /// 저장·엑셀 흐름을 절대 막지 않는다.
+  Future<bool> showInterstitial() async {
+    final override = showInterstitialOverride;
+    if (override != null) return override();
+    if (!adsAvailable) return false;
+    await initialize();
+    if (!_initialized) return false;
+    final ad = _interstitialAd;
+    if (ad == null) {
+      preloadInterstitialAd();
+      return false;
+    }
+    if (_showingInterstitial) return false;
+    _showingInterstitial = true;
+    _interstitialAd = null;
+    final completer = Completer<bool>();
+    ad.fullScreenContentCallback = FullScreenContentCallback<InterstitialAd>(
+      onAdShowedFullScreenContent: (ad) {
+        debugPrint('Interstitial ad shown');
+      },
+      onAdDismissedFullScreenContent: (ad) {
+        ad.dispose();
+        if (!completer.isCompleted) completer.complete(true);
+        _showingInterstitial = false;
+        preloadInterstitialAd();
+      },
+      onAdFailedToShowFullScreenContent: (ad, error) {
+        debugPrint('Interstitial ad show failed: ${error.code} ${error.message}');
+        ad.dispose();
+        if (!completer.isCompleted) completer.complete(false);
+        _showingInterstitial = false;
+        preloadInterstitialAd();
+      },
+    );
+    try {
+      await ad.show();
+    } catch (error) {
+      debugPrint('Interstitial ad show error: $error');
+      try {
+        ad.dispose();
+      } catch (_) {}
+      _showingInterstitial = false;
+      preloadInterstitialAd();
+      return false;
+    }
+    return completer.future.timeout(
+      const Duration(minutes: 1),
+      onTimeout: () {
+        _showingInterstitial = false;
+        return true;
+      },
+    );
+  }
+
+  /// 영수증 저장 성공 [count]건을 기록하고, 3회마다·쿨타임(3분) 충족 시 전면 광고를 1회 노출한다.
+  /// 광고를 못 띄워도 조용히 넘어간다.
+  Future<void> onReceiptSaved({int count = 1}) async {
+    try {
+      if (!interstitialPolicy.registerReceiptSaves(count, DateTime.now())) return;
+      final shown = await showInterstitial();
+      if (shown) interstitialPolicy.markShown(DateTime.now());
+    } catch (error) {
+      debugPrint('Interstitial receipt trigger error: $error');
+    }
+  }
+
+  /// 엑셀 저장/공유 성공 직후 호출한다. 쿨타임(3분)이 지났으면 전면 광고를 1회 노출한다.
+  /// 광고를 못 띄워도 조용히 넘어간다.
+  Future<void> onExcelExported() async {
+    try {
+      if (!interstitialPolicy.registerExcelExport(DateTime.now())) return;
+      final shown = await showInterstitial();
+      if (shown) interstitialPolicy.markShown(DateTime.now());
+    } catch (error) {
+      debugPrint('Interstitial excel trigger error: $error');
     }
   }
 

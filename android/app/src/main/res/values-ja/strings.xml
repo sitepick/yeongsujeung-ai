@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 日本語のランチャーアプリ名 -->
+    <string name="app_name">レシート財布</string>
+</resources>

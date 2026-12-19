@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 기본(한국어) 런처 앱 이름 -->
+    <string name="app_name">영수증 지갑</string>
+</resources>
