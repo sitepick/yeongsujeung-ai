@@ -20,6 +20,7 @@ import 'expense_export.dart';
 import 'expense_format.dart';
 import 'expense_theme.dart';
 import 'personal_budget.dart';
+import 'pro_subscription.dart';
 import 'receipt_ai.dart';
 import 'receipt_ai_service.dart';
 import 'receipt_batch.dart';
@@ -89,6 +90,9 @@ Future<void> main() async {
   // AdMob 초기화는 앱 시작을 막지 않도록 백그라운드에서 진행한다.
   // 테스트 환경에서는 AdService가 플러그인을 호출하지 않고 건너뛴다.
   unawaited(AdService.instance.initialize());
+  // Pro 구독 캐시·VIP 여부 확인과 구매 스트림 연결도 앱 시작을 막지 않는다.
+  unawaited(ProAccessController.instance.initialize());
+  ProPurchaseService.instance.start();
   runApp(const ReceiptAiApp());
 }
 
@@ -833,8 +837,22 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
   bool get _isCompany => widget.mode == AppMode.company;
   bool get _anyBusy => busy || aiBusy || _batchBusy || _batchSaving || _aiPrompting;
 
+  /// Pro·VIP 여부(구독·VIP가 켜지면 AI 판독 문구와 광고 흐름이 바로 바뀐다).
+  bool get _adFree => ProAccessController.instance.value.hasProAccess;
+
+  @override
+  void initState() {
+    super.initState();
+    ProAccessController.instance.addListener(_onProAccessChanged);
+  }
+
+  void _onProAccessChanged() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void dispose() {
+    ProAccessController.instance.removeListener(_onProAccessChanged);
     usedOn.dispose();
     amount.dispose();
     merchant.dispose();
@@ -1127,6 +1145,8 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
   /// 광고를 끝까지 시청하면 true를 돌려준다(취소·중간 닫기·불러오기 실패는 false).
   Future<bool> _confirmAiScanWithAd(int count) async {
     if (_aiPrompting) return false;
+    // Pro·VIP는 확인 창·광고 없이 바로 AI 정밀 판독을 진행한다.
+    if (_adFree) return true;
     final s = AppStrings.of(context);
     setState(() => _aiPrompting = true);
     try {
@@ -1708,6 +1728,7 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
         ReceiptScanButtons(
           busy: busy,
           aiBusy: aiBusy,
+          adFree: _adFree,
           onFastScan: (busy || aiBusy)
               ? null
               : (image == null ? () => _chooseSourceAndScan(ai: false) : _runFastScan),
@@ -1792,6 +1813,7 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
         ReceiptScanButtons(
           busy: _batchBusy && _batchKind == _BatchScanKind.fast,
           aiBusy: _batchBusy && _batchKind == _BatchScanKind.ai,
+          adFree: _adFree,
           onFastScan: _anyBusy ? null : () => _runBatchFastScan(),
           onAiScan: _anyBusy ? null : _runBatchAiScan,
         ),
@@ -2082,7 +2104,8 @@ class CategoryChips extends StatelessWidget {
 
 /// 영수증 사진 미리보기 아래(사진이 없으면 촬영/불러오기 버튼 바로 아래)에 나란히 표시되는 두 판독 버튼.
 /// 1) 빠른 판독 — 온디바이스 ML Kit 재판독 (무료 기본 스캐너)
-/// 2) AI 정밀 판독 — 짧은 광고를 끝까지 보면 선택한 1~5장을 Gemini로 정밀 판독
+/// 2) AI 정밀 판독 — 보통은 짧은 광고를 끝까지 보고 1~5장을 Gemini로 판독하고,
+///    Pro·VIP([adFree])이면 광고 없이 바로 판독한다.
 class ReceiptScanButtons extends StatelessWidget {
   const ReceiptScanButtons({
     super.key,
@@ -2090,12 +2113,16 @@ class ReceiptScanButtons extends StatelessWidget {
     required this.onAiScan,
     this.busy = false,
     this.aiBusy = false,
+    this.adFree = false,
   });
 
   final VoidCallback? onFastScan;
   final VoidCallback? onAiScan;
   final bool busy;
   final bool aiBusy;
+
+  /// Pro·VIP: AI 정밀 판독이 광고 없이 바로 실행되는 상태.
+  final bool adFree;
 
   @override
   Widget build(BuildContext context) {
@@ -2147,7 +2174,7 @@ class ReceiptScanButtons extends StatelessWidget {
               ),
               const SizedBox(height: 4),
               Text(
-                s['aiScanSubtitle'],
+                adFree ? s['aiScanSubtitlePro'] : s['aiScanSubtitle'],
                 textAlign: TextAlign.center,
                 style: const TextStyle(fontSize: 11, color: Colors.grey),
               ),
@@ -3341,6 +3368,9 @@ class _SettingsPageState extends State<SettingsPage> {
           // 설정 맨 위: 언어 / Language — 누르면 세로 목록(바텀시트)으로 언어를 고른다.
           const LanguageSettingTile(),
           const Divider(height: 24),
+          // 영수증 지갑 Pro (월 구독) — 혜택·가격·구독·구매 복원은 탭해서 연 시트에서 본다.
+          const ProSubscriptionCard(),
+          const SizedBox(height: 8),
           // 「고정 지출 & 월 용돈」 진입은 설정이 아니라 개인 모드 홈의 돼지 패널 하나로만 둔다.
           Text(s['cloudBackupTitle'], style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
@@ -3464,6 +3494,315 @@ class _AccountDialogState extends State<_AccountDialog> {
         TextButton(onPressed: () => Navigator.of(context).pop(), child: Text(s['cancel'])),
         FilledButton(onPressed: _submit, child: Text(widget.actionLabel)),
       ],
+    );
+  }
+}
+
+// ===========================================================================
+// 영수증 지갑 Pro (월 구독) · VIP 무료 이용
+// - 결제는 Google Play Billing(in_app_purchase). 스토어가 없으면 안내만 하고 넘긴다.
+// - Pro·VIP 이면 광고를 모두 숨기고 AI 정밀 판독을 광고 없이 실행한다.
+// ===========================================================================
+
+/// 설정 상단의 「영수증 지갑 Pro」 카드. 누르면 혜택·가격·구독·구매 복원 시트를 연다.
+class ProSubscriptionCard extends StatelessWidget {
+  const ProSubscriptionCard({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final s = AppStrings.of(context);
+    return ValueListenableBuilder<ProAccessState>(
+      valueListenable: ProAccessController.instance,
+      builder: (context, state, _) {
+        final subtitle = state.isVip
+            ? s['proVipBadge']
+            : state.isPro
+            ? s['proSubtitleActive']
+            : s['proSubtitleFree'];
+        return Container(
+          key: const ValueKey('pro-card'),
+          decoration: BoxDecoration(
+            gradient: PastelCandy.heroGradient,
+            borderRadius: BorderRadius.circular(20),
+            boxShadow: const [BoxShadow(color: Color(0x336C63FF), blurRadius: 16, offset: Offset(0, 8))],
+          ),
+          child: Material(
+            color: Colors.transparent,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(20),
+              onTap: () => showProSubscriptionSheet(context),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 14, 12, 14),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 40,
+                      height: 40,
+                      decoration: BoxDecoration(
+                        color: Colors.white.withAlpha(56),
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: const Icon(Icons.workspace_premium_rounded, color: Colors.white),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            s['proTitle'],
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 16,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            subtitle,
+                            key: const ValueKey('pro-card-subtitle'),
+                            style: const TextStyle(color: Color(0xCCFFFFFF), fontSize: 12),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (state.isVip)
+                      Container(
+                        key: const ValueKey('pro-vip-badge'),
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          s['proVipBadge'],
+                          style: const TextStyle(
+                            color: PastelCandy.heroEnd,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                    const Icon(Icons.chevron_right, color: Colors.white),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Pro 구독 시트를 연다(혜택·가격·구독하기·구매 복원).
+Future<void> showProSubscriptionSheet(BuildContext context) => showModalBottomSheet<void>(
+  context: context,
+  showDragHandle: true,
+  isScrollControlled: true,
+  backgroundColor: Colors.white,
+  builder: (_) => const _ProSubscriptionSheet(),
+);
+
+class _ProSubscriptionSheet extends StatefulWidget {
+  const _ProSubscriptionSheet();
+
+  @override
+  State<_ProSubscriptionSheet> createState() => _ProSubscriptionSheetState();
+}
+
+class _ProSubscriptionSheetState extends State<_ProSubscriptionSheet> {
+  bool busy = false;
+  String? notice;
+  String? storePrice;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadStorePrice();
+  }
+
+  /// 스토어에서 실제 가격을 읽어 온다. 없는 환경(디버그·미출시)에서는 앱 기본 표시 가격을 쓴다.
+  Future<void> _loadStorePrice() async {
+    final product = await ProPurchaseService.instance.queryMonthlyProduct();
+    if (!mounted || product == null) return;
+    setState(() => storePrice = product.price);
+  }
+
+  Future<void> _subscribe() async {
+    if (busy) return;
+    final s = AppStrings.of(context);
+    setState(() {
+      busy = true;
+      notice = null;
+    });
+    final outcome = await ProPurchaseService.instance.buyMonthly();
+    if (!mounted) return;
+    setState(() {
+      busy = false;
+      notice = switch (outcome) {
+        ProPurchaseOutcome.purchased => s['proSubtitleActive'],
+        ProPurchaseOutcome.pending => s['proSubscribePending'],
+        ProPurchaseOutcome.canceled => s['proSubscribeCanceled'],
+        ProPurchaseOutcome.storeUnavailable => s['proStoreUnavailable'],
+        ProPurchaseOutcome.nothingToRestore => s['proRestoreNone'],
+        ProPurchaseOutcome.failed => s['proSubscribeFailed'],
+      };
+    });
+  }
+
+  Future<void> _restore() async {
+    if (busy) return;
+    final s = AppStrings.of(context);
+    setState(() {
+      busy = true;
+      notice = null;
+    });
+    final outcome = await ProPurchaseService.instance.restore();
+    if (!mounted) return;
+    setState(() {
+      busy = false;
+      notice = switch (outcome) {
+        ProPurchaseOutcome.purchased => s['proRestoreDone'],
+        ProPurchaseOutcome.pending => s['proSubscribePending'],
+        ProPurchaseOutcome.nothingToRestore => s['proRestoreNone'],
+        ProPurchaseOutcome.storeUnavailable => s['proStoreUnavailable'],
+        ProPurchaseOutcome.canceled || ProPurchaseOutcome.failed => s['proSubscribeFailed'],
+      };
+    });
+  }
+
+  Widget _benefit(IconData icon, String text) => Padding(
+    padding: const EdgeInsets.only(bottom: 8),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(icon, size: 18, color: PastelCandy.heroEnd),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            text,
+            style: const TextStyle(fontSize: 13, color: PastelCandy.textPrimary, height: 1.35),
+          ),
+        ),
+      ],
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final s = AppStrings.of(context);
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: EdgeInsets.only(
+          left: 20,
+          right: 20,
+          top: 4,
+          bottom: 20 + MediaQuery.of(context).viewInsets.bottom,
+        ),
+        child: ValueListenableBuilder<ProAccessState>(
+          valueListenable: ProAccessController.instance,
+          builder: (context, state, _) => SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.workspace_premium_rounded, color: PastelCandy.heroEnd, size: 26),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        s['proTitle'],
+                        style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w800, color: PastelCandy.textPrimary),
+                      ),
+                    ),
+                    if (state.isVip)
+                      Container(
+                        key: const ValueKey('pro-sheet-vip-badge'),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF0EBFF),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          s['proVipBadge'],
+                          style: const TextStyle(color: Color(0xFF7C5CFA), fontSize: 11, fontWeight: FontWeight.w800),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                if (state.isVip)
+                  Text(
+                    s['proVipBenefit'],
+                    key: const ValueKey('pro-vip-benefit'),
+                    style: const TextStyle(fontSize: 13, color: PastelCandy.textPrimary, height: 1.35),
+                  )
+                else ...[
+                  Text(
+                    s['proBenefitsTitle'],
+                    style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: PastelCandy.textSecondary),
+                  ),
+                  const SizedBox(height: 8),
+                  _benefit(Icons.block_rounded, s['proBenefitNoAds']),
+                  _benefit(Icons.auto_awesome, s['proBenefitAiScan']),
+                  _benefit(Icons.receipt_long_rounded, s['proBenefitSave']),
+                ],
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    const Icon(Icons.sell_outlined, size: 18, color: PastelCandy.textSecondary),
+                    const SizedBox(width: 8),
+                    Text(
+                      storePrice == null ? s['proPriceFallback'] : '${s['proStorePriceLabel']} · $storePrice',
+                      key: const ValueKey('pro-price'),
+                      style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: PastelCandy.textPrimary),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                if (state.hasProAccess)
+                  Container(
+                    key: const ValueKey('pro-active-notice'),
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFE3F7F1),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Text(
+                      s['proAlreadyActive'],
+                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Color(0xFF1F7A61)),
+                    ),
+                  )
+                else
+                  FilledButton.icon(
+                    key: const ValueKey('pro-subscribe-button'),
+                    onPressed: busy ? null : _subscribe,
+                    icon: const Icon(Icons.workspace_premium_rounded, size: 18),
+                    label: Text(s['proSubscribe']),
+                  ),
+                const SizedBox(height: 8),
+                TextButton(
+                  key: const ValueKey('pro-restore-button'),
+                  onPressed: busy ? null : _restore,
+                  child: Text(s['proRestore']),
+                ),
+                if (notice != null) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    notice!,
+                    key: const ValueKey('pro-notice'),
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(fontSize: 12, color: PastelCandy.textSecondary, height: 1.3),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

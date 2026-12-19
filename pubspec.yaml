@@ -20,6 +20,7 @@ dependencies:
   google_mobile_ads: ^8.0.0
   shared_preferences: ^2.5.3
   image: ^4.3.0
+  in_app_purchase: ^3.3.2
 dev_dependencies:
   flutter_test:
     sdk: flutter

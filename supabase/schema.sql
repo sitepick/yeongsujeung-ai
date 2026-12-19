@@ -81,3 +81,26 @@ with check (bucket_id = 'receipts' and (storage.foldername(name))[1] = auth.uid(
 create policy "receipt files owner delete" on storage.objects
 for delete to authenticated
 using (bucket_id = 'receipts' and (storage.foldername(name))[1] = auth.uid()::text);
+
+-- ---------------------------------------------------------------------------
+-- VIP 무료 이용자 목록(지정 이메일) — 광고 제거·AI 정밀 판독 무료
+-- 자세한 적용 SQL 은 supabase/migrations/20261219_vip_users.sql 을 쓴다.
+-- 이 테이블은 관리자만 쓰고, 로그인한 사용자는 자기 이메일 행 1건만 조회한다.
+-- ---------------------------------------------------------------------------
+create table if not exists public.vip_users (
+  email text primary key,
+  note text,
+  created_at timestamptz not null default now(),
+  check (email <> '' and email = lower(btrim(email)))
+);
+
+alter table public.vip_users enable row level security;
+
+drop policy if exists vip_users_select_self on public.vip_users;
+create policy vip_users_select_self on public.vip_users
+for select to authenticated
+using (lower(email) = lower(coalesce(auth.jwt() ->> 'email', '')));
+
+revoke all on public.vip_users from anon, authenticated;
+grant select on public.vip_users to authenticated;
+grant all on public.vip_users to service_role;

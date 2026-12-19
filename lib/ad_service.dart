@@ -19,6 +19,7 @@ import 'package:flutter/material.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
 
 import 'interstitial_policy.dart';
+import 'pro_subscription.dart';
 
 // ---------------------------------------------------------------------------
 // 광고 단위 ID (빌드 모드 자동 분기)
@@ -231,8 +232,9 @@ class AdService {
 
   /// 전면 광고를 표시하고 실제로 노출됐는지 돌려준다.
   /// 로드 실패·오프라인·미지원 환경·아직 로드 전이면 기다리지 않고 바로 false를 돌려줘
-  /// 저장·엑셀 흐름을 절대 막지 않는다.
+  /// 저장·엑셀 흐름을 절대 막지 않는다. Pro·VIP 이면 광고를 띄우지 않는다.
   Future<bool> showInterstitial() async {
+    if (!adsAllowedFor(ProAccessController.instance.value)) return false;
     final override = showInterstitialOverride;
     if (override != null) return override();
     if (!adsAvailable) return false;
@@ -287,9 +289,11 @@ class AdService {
 
   /// 영수증 저장 성공 시에는 전면 광고를 띄우지 않는다(기능 제거).
   /// 엑셀 저장/공유 성공 직후 호출한다. 쿨타임(3분)이 지났으면 전면 광고를 1회 노출한다.
+  /// Pro·VIP 이면 아무 것도 하지 않는다.
   /// 광고를 못 띄워도 조용히 넘어간다.
   Future<void> onExcelExported() async {
     try {
+      if (!adsAllowedFor(ProAccessController.instance.value)) return;
       if (!interstitialPolicy.registerExcelExport(DateTime.now())) return;
       final shown = await showInterstitial();
       if (shown) interstitialPolicy.markShown(DateTime.now());
@@ -300,7 +304,9 @@ class AdService {
 
   /// 보상형 광고를 표시하고, 광고가 닫힐 때까지 기다렸다가 결과를 돌려준다.
   /// 시청 완료(onUserEarnedReward) 이벤트가 발생해야 [RewardedAdResult.rewarded]가 된다.
+  /// Pro·VIP 이면 광고 없이 쓸 수 있는 상태이므로 불러오지 않고 [RewardedAdResult.unavailable]을 돌려준다.
   Future<RewardedAdResult> showRewardedAd() async {
+    if (!adsAllowedFor(ProAccessController.instance.value)) return RewardedAdResult.unavailable;
     final override = showRewardedAdOverride;
     if (override != null) return override();
     if (!adsAvailable) return RewardedAdResult.unavailable;
@@ -393,11 +399,29 @@ class _AdBannerWidgetState extends State<AdBannerWidget> {
   @override
   void initState() {
     super.initState();
+    // Pro·VIP 로 바뀌면 이미 불러온 배너도 내리고 자리도 차지하지 않게 한다.
+    ProAccessController.instance.addListener(_onProAccessChanged);
+    _loadBanner();
+  }
+
+  void _onProAccessChanged() {
+    if (!mounted) return;
+    if (ProAccessController.instance.value.hasProAccess) {
+      setState(() {
+        _bannerAd?.dispose();
+        _bannerAd = null;
+        _loadingBanner?.dispose();
+        _loadingBanner = null;
+      });
+      return;
+    }
+    setState(() {});
     _loadBanner();
   }
 
   Future<void> _loadBanner() async {
     final service = AdService.instance;
+    if (ProAccessController.instance.value.hasProAccess) return;
     if (!service.adsAvailable || _loading || _bannerAd != null || _loadingBanner != null) {
       return;
     }
@@ -444,6 +468,7 @@ class _AdBannerWidgetState extends State<AdBannerWidget> {
 
   @override
   void dispose() {
+    ProAccessController.instance.removeListener(_onProAccessChanged);
     _bannerAd?.dispose();
     final loading = _loadingBanner;
     if (loading != null && !identical(loading, _bannerAd)) loading.dispose();
@@ -453,6 +478,7 @@ class _AdBannerWidgetState extends State<AdBannerWidget> {
   @override
   Widget build(BuildContext context) {
     final ad = _bannerAd;
+    if (ProAccessController.instance.value.hasProAccess) return const SizedBox.shrink();
     if (ad == null) return const SizedBox.shrink();
     return Center(
       child: SizedBox(

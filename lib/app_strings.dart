@@ -260,6 +260,7 @@ class AppStrings {
     'aiScanButton': 'AI 정밀 판독',
     'fastScanSubtitle': '무료 기본 스캐너',
     'aiScanSubtitle': '광고 보고 최대 5장 판독',
+    'aiScanSubtitlePro': '광고 없이 바로 판독',
     'aiDialogTitle': 'AI 정밀 판독',
     'aiDialogMessageOne': '짧은 광고를 끝까지 보면 선택한 1장을 AI가 정밀 판독합니다.',
     'aiDialogMessageMany': '짧은 광고를 끝까지 보면 선택한 {n}장(최대 {max}장)을 AI가 정밀 판독합니다.',
@@ -510,6 +511,28 @@ class AppStrings {
     'fixedExpenseDeleteTitle': '고정 지출 삭제',
     'fixedExpenseDeleteConfirm': "'{name}' 항목을 삭제할까요?",
     'fixedExpenseDeleteItemConfirm': "'{name}' 세부 항목을 삭제할까요?",
+
+    // 영수증 지갑 Pro (월 구독) · VIP 무료 이용
+    'proTitle': '영수증 지갑 Pro',
+    'proSubtitleFree': '광고 없이 쓰기 · 월 ₩3,000',
+    'proSubtitleActive': '구독 중 · 광고 없이 이용',
+    'proPriceFallback': '월 ₩3,000',
+    'proStorePriceLabel': '스토어 가격',
+    'proVipBadge': 'VIP 무료 이용 중',
+    'proBenefitsTitle': 'Pro 혜택',
+    'proBenefitNoAds': '모든 광고 제거 · 하단 배너, 엑셀 저장 전면 광고, 보상형 광고',
+    'proBenefitAiScan': '광고 시청 없이 AI 정밀 판독 바로 실행 · 1~5장 일괄 포함',
+    'proBenefitSave': '광고 없이 영수증 저장과 통계 확인',
+    'proSubscribe': '구독하기',
+    'proRestore': '구매 복원',
+    'proStoreUnavailable': '출시 후 Google Play에서 결제할 수 있습니다.',
+    'proSubscribePending': 'Google Play에서 결제를 확인하고 있습니다. 완료되면 광고가 사라집니다.',
+    'proSubscribeCanceled': '구독을 취소했습니다. 결제되지 않았습니다.',
+    'proSubscribeFailed': '결제를 시작하지 못했습니다. 잠시 후 다시 시도해 주세요.',
+    'proAlreadyActive': '지금 광고 없이 이용 중입니다.',
+    'proRestoreNone': '복원할 구매가 없습니다.',
+    'proRestoreDone': '구매를 복원했습니다. 광고 없이 이용할 수 있습니다.',
+    'proVipBenefit': 'VIP 무료 이용자로 등록되어 있어 모든 광고 없이 AI 정밀 판독을 바로 쓸 수 있습니다.',
   };
 
   static const Map<String, String> _en = {
@@ -628,6 +651,7 @@ class AppStrings {
     'aiScanButton': 'AI detailed scan',
     'fastScanSubtitle': 'Free basic scanner',
     'aiScanSubtitle': 'Watch an ad · up to 5 photos',
+    'aiScanSubtitlePro': 'No ads · instant scan',
     'aiDialogTitle': 'AI detailed scan',
     'aiDialogMessageOne':
         'Watch a short ad to the end and AI will scan the selected photo.',
@@ -903,6 +927,28 @@ class AppStrings {
     'fixedExpenseDeleteTitle': 'Delete fixed cost',
     'fixedExpenseDeleteConfirm': 'Delete "{name}"?',
     'fixedExpenseDeleteItemConfirm': 'Delete sub-item "{name}"?',
+
+    // Receipt Wallet Pro (monthly) · VIP free access
+    'proTitle': 'Receipt Wallet Pro',
+    'proSubtitleFree': r'No ads · $2.99 / month',
+    'proSubtitleActive': 'Subscribed · ad-free',
+    'proPriceFallback': r'$2.99 / month',
+    'proStorePriceLabel': 'Store price',
+    'proVipBadge': 'VIP Free Access',
+    'proBenefitsTitle': 'Pro benefits',
+    'proBenefitNoAds': 'All ads removed · bottom banner, Excel interstitial, rewarded ads',
+    'proBenefitAiScan': 'AI detailed scan runs instantly without watching an ad · 1–5 photos included',
+    'proBenefitSave': 'Save receipts and check statistics with no ads',
+    'proSubscribe': 'Subscribe',
+    'proRestore': 'Restore purchase',
+    'proStoreUnavailable': 'You can pay on Google Play once the app is released.',
+    'proSubscribePending': 'Google Play is confirming the payment. Ads disappear once it completes.',
+    'proSubscribeCanceled': 'Subscription canceled. You were not charged.',
+    'proSubscribeFailed': 'Could not start the payment. Please try again shortly.',
+    'proAlreadyActive': 'You are already using the app without ads.',
+    'proRestoreNone': 'No purchase to restore.',
+    'proRestoreDone': 'Purchase restored. You can use the app without ads.',
+    'proVipBenefit': 'You are registered as a VIP free user, so AI detailed scan works instantly without any ads.',
   };
 
   static const Map<String, String> _ja = {
@@ -1019,6 +1065,7 @@ class AppStrings {
     'aiScanButton': 'AI精密読み取り',
     'fastScanSubtitle': '無料の基本スキャナー',
     'aiScanSubtitle': '広告視聴で最大5枚読み取り',
+    'aiScanSubtitlePro': '広告なしですぐ読み取り',
     'aiDialogTitle': 'AI精密読み取り',
     'aiDialogMessageOne': '短い広告を最後まで見ると、選択した1枚をAIが精密に読み取ります。',
     'aiDialogMessageMany': '短い広告を最後まで見ると、選択した{n}枚（最大{max}枚）をAIが精密に読み取ります。',
@@ -1273,6 +1320,28 @@ class AppStrings {
     'fixedExpenseDeleteTitle': '固定費を削除',
     'fixedExpenseDeleteConfirm': '「{name}」を削除しますか？',
     'fixedExpenseDeleteItemConfirm': '細目「{name}」を削除しますか？',
+
+    // レシート財布 Pro（月額）・VIP 無料利用
+    'proTitle': 'レシート財布 Pro',
+    'proSubtitleFree': '広告なしで使う · 月額 ¥300',
+    'proSubtitleActive': '購読中 · 広告なし',
+    'proPriceFallback': '月額 ¥300',
+    'proStorePriceLabel': 'ストア価格',
+    'proVipBadge': 'VIP 無料利用中',
+    'proBenefitsTitle': 'Pro の特典',
+    'proBenefitNoAds': 'すべての広告を削除 · 下部バナー、Excel保存前の全画面広告、リワード広告',
+    'proBenefitAiScan': '広告を見ずにAI精密読み取りをすぐ実行 · 1〜5枚の一括も対象',
+    'proBenefitSave': '広告なしでレシート保存と統計を確認',
+    'proSubscribe': '購読する',
+    'proRestore': '購入を復元',
+    'proStoreUnavailable': 'リリース後、Google Play で決済できます。',
+    'proSubscribePending': 'Google Play で決済を確認しています。完了すると広告が消えます。',
+    'proSubscribeCanceled': '購読をキャンセルしました。決済されていません。',
+    'proSubscribeFailed': '決済を開始できませんでした。しばらくしてからもう一度お試しください。',
+    'proAlreadyActive': '現在、広告なしで利用中です。',
+    'proRestoreNone': '復元する購入がありません。',
+    'proRestoreDone': '購入を復元しました。広告なしで利用できます。',
+    'proVipBenefit': 'VIP 無料利用者として登録されているため、すべての広告なしでAI精密読み取りをすぐに使えます。',
   };
 
   static const Map<AppLanguage, Map<String, String>> _tables = {
