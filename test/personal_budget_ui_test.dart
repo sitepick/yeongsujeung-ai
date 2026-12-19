@@ -490,6 +490,323 @@ void main() {
       expect(find.text('Add item'), findsOneWidget);
     });
   });
+
+  group('월별 용돈 설정 · 기간 직접 지정', () {
+    testWidgets('월별 설정: 달을 옮겨 달마다 용돈을 따로 저장하고 칩으로 이동·기본값 복귀한다', (tester) async {
+      _phoneView(tester);
+      await _pumpBudgetPage(tester, spentLoader: () async => 120000);
+      final now = DateTime.now();
+      final thisYm = yearMonthKey(now);
+      final nextDate = DateTime(now.year, now.month + 1, 1);
+      final nextYm = yearMonthKey(nextDate);
+      final prevDate = DateTime(now.year, now.month - 1, 1);
+      final prevYm = yearMonthKey(prevDate);
+
+      expect(_textOf(tester, const ValueKey('selected-month-label')), '${now.year}년 ${now.month}월');
+
+      // 기본 월 용돈을 먼저 정하면 아직 개별 설정이 없는 이번 달에 바로 적용된다.
+      await tester.enterText(find.byKey(const ValueKey('default-allowance-field')), '250,000');
+      await tester.pump();
+      expect(_textOf(tester, const ValueKey('remaining-allowance-amount')), '₩130,000');
+      expect(find.text('기본 월 용돈 사용 중'), findsOneWidget);
+
+      // 이번 달 개별 설정
+      await tester.enterText(find.byKey(const ValueKey('allowance-field')), '300,000');
+      await tester.pump();
+      expect(_textOf(tester, const ValueKey('remaining-allowance-amount')), '₩180,000');
+      expect(find.text('이 달만 따로 설정'), findsOneWidget);
+      expect(find.byKey(ValueKey('month-chip-$thisYm')), findsOneWidget);
+      expect(find.text('$thisYm · ₩300,000'), findsOneWidget);
+
+      // 다음 달로 이동 → 기본 월 용돈(250,000)이 보이고, 입력하면 그 달만 400,000으로 저장
+      await tester.tap(find.byKey(const ValueKey('next-month-button')));
+      await tester.pumpAndSettle();
+      expect(
+        _textOf(tester, const ValueKey('selected-month-label')),
+        '${nextDate.year}년 ${nextDate.month}월',
+      );
+      expect(tester.widget<TextField>(find.byKey(const ValueKey('allowance-field'))).controller!.text, '250,000');
+      expect(_textOf(tester, const ValueKey('remaining-allowance-amount')), '₩130,000');
+      await tester.enterText(find.byKey(const ValueKey('allowance-field')), '400,000');
+      await tester.pump();
+      expect(_textOf(tester, const ValueKey('remaining-allowance-amount')), '₩280,000');
+      expect(find.text('$nextYm · ₩400,000'), findsOneWidget);
+
+      // 저장 확인
+      final prefs = await SharedPreferences.getInstance();
+      final saved = PersonalBudget.fromJsonString(prefs.getString(personalBudgetPrefsKey));
+      expect(saved.monthlyAllowance, 250000);
+      expect(saved.monthlyAllowanceByMonth, {thisYm: 300000, nextYm: 400000});
+
+      // 이전 달로 돌아가면 그 달 설정(300,000)으로 계산되고, 칩을 탭해 다음 달로 바로 이동한다.
+      await tester.tap(find.byKey(const ValueKey('prev-month-button')));
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(find.byKey(const ValueKey('allowance-field'))).controller!.text, '300,000');
+      await tester.tap(find.byKey(ValueKey('month-chip-$nextYm')));
+      await tester.pumpAndSettle();
+      expect(
+        _textOf(tester, const ValueKey('selected-month-label')),
+        '${nextDate.year}년 ${nextDate.month}월',
+      );
+      expect(tester.widget<TextField>(find.byKey(const ValueKey('allowance-field'))).controller!.text, '400,000');
+
+      // 기본값으로 복귀 → 개별 설정 삭제, 기본 월 용돈(250,000)으로 돌아감
+      await tester.tap(find.byKey(const ValueKey('reset-month-allowance-button')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(ValueKey('month-chip-$nextYm')), findsNothing);
+      expect(tester.widget<TextField>(find.byKey(const ValueKey('allowance-field'))).controller!.text, '250,000');
+      expect(_textOf(tester, const ValueKey('remaining-allowance-amount')), '₩130,000');
+      final reloaded = await PersonalBudgetStore.instance.load(prefs: prefs);
+      expect(reloaded.monthlyAllowanceByMonth.containsKey(nextYm), isFalse);
+      expect(reloaded.monthlyAllowanceByMonth[thisYm], 300000);
+      expect(reloaded.allowanceForMonth(prevYm), 250000);
+    });
+
+    testWidgets('월별 설정이 없는 달은 기본 월 용돈으로 폴백하고, 설정한 달은 그 금액을 쓴다', (tester) async {
+      _phoneView(tester);
+      final now = DateTime.now();
+      final nextDate = DateTime(now.year, now.month + 1, 1);
+      final nextYm = yearMonthKey(nextDate);
+      final prefs = await SharedPreferences.getInstance();
+      await PersonalBudgetStore.instance.save(
+        PersonalBudget(
+          monthlyAllowance: 300000,
+          monthlyAllowanceByMonth: {nextYm: 500000},
+        ),
+        prefs: prefs,
+      );
+      await _pumpBudgetPage(tester, spentLoader: () async => 100000);
+      // 이번 달은 설정하지 않았으므로 기본 월 용돈 300,000 사용
+      expect(_textOf(tester, const ValueKey('remaining-allowance-amount')), '₩200,000');
+      await tester.tap(find.byKey(const ValueKey('next-month-button')));
+      await tester.pumpAndSettle();
+      // 다음 달은 개별 설정 500,000 사용
+      expect(_textOf(tester, const ValueKey('remaining-allowance-amount')), '₩400,000');
+      expect(find.text('$nextYm · ₩500,000'), findsOneWidget);
+    });
+
+    testWidgets('기간 직접 지정: 시작일·종료일을 고르고 이 기간 용돈을 입력하면 범위와 남은 용돈이 실시간 반영된다', (tester) async {
+      _phoneView(tester);
+      await _pumpBudgetPage(tester, spentLoader: () async => 120000);
+      final todayKey = dateOnlyKey(DateTime.now());
+      final expectedLabel = formatCustomPeriodLabel(todayKey, todayKey);
+
+      await tester.tap(find.byKey(const ValueKey('allowance-mode-custom')));
+      await tester.pumpAndSettle();
+      expect(find.text('시작일'), findsOneWidget);
+      expect(find.text('종료일'), findsOneWidget);
+      expect(find.text('날짜 선택'), findsNWidgets(2));
+      expect(find.byKey(const ValueKey('custom-period-incomplete')), findsOneWidget);
+      expect(find.byKey(const ValueKey('allowance-field')), findsNothing);
+
+      // 기간 용돈 입력(아직 날짜가 없어 남은 용돈은 계산되지 않음)
+      await tester.enterText(find.byKey(const ValueKey('custom-allowance-field')), '500,000');
+      await tester.pump();
+      expect(find.byKey(const ValueKey('remaining-allowance-amount')), findsNothing);
+
+      // 시작일 선택(DatePicker 열기 → 확인)
+      await tester.tap(find.byKey(const ValueKey('custom-start-button')));
+      await tester.pumpAndSettle();
+      expect(find.byType(DatePickerDialog), findsOneWidget);
+      expect(find.text('시작일'), findsWidgets);
+      await tester.tap(find.text('확인').last);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('custom-period-incomplete')), findsOneWidget);
+
+      // 종료일 선택
+      await tester.tap(find.byKey(const ValueKey('custom-end-button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('확인').last);
+      await tester.pumpAndSettle();
+
+      expect(_textOf(tester, const ValueKey('custom-period-range-label')), expectedLabel);
+      expect(_textOf(tester, const ValueKey('remaining-allowance-amount')), '₩380,000');
+      expect(find.textContaining('기간 용돈 지출'), findsOneWidget);
+      final bar = tester.widget<LinearProgressIndicator>(find.byKey(const ValueKey('allowance-progress')));
+      expect(bar.value, closeTo(0.24, 0.001));
+
+      // 저장 확인
+      final prefs = await SharedPreferences.getInstance();
+      final saved = PersonalBudget.fromJsonString(prefs.getString(personalBudgetPrefsKey));
+      expect(saved.useCustomPeriod, isTrue);
+      expect(saved.customStartDate, todayKey);
+      expect(saved.customEndDate, todayKey);
+      expect(saved.customPeriodAllowance, 500000);
+
+      // 월별 설정으로 되돌리면 기간 설정값은 남아 있고 월별 화면이 다시 보인다.
+      await tester.tap(find.byKey(const ValueKey('allowance-mode-monthly')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('allowance-field')), findsOneWidget);
+      expect(find.byKey(const ValueKey('custom-allowance-field')), findsNothing);
+      final savedAgain = PersonalBudget.fromJsonString(prefs.getString(personalBudgetPrefsKey));
+      expect(savedAgain.useCustomPeriod, isFalse);
+      expect(savedAgain.customPeriodAllowance, 500000);
+    });
+
+    testWidgets('종료일이 시작일보다 이전이면 검증 문구를 보여 주고 남은 용돈을 계산하지 않는다', (tester) async {
+      _phoneView(tester);
+      final prefs = await SharedPreferences.getInstance();
+      await PersonalBudgetStore.instance.save(
+        PersonalBudget(
+          useCustomPeriod: true,
+          customStartDate: '2027-01-24',
+          customEndDate: '2026-12-25',
+          customPeriodAllowance: 300000,
+        ),
+        prefs: prefs,
+      );
+      await _pumpBudgetPage(tester, spentLoader: () async => 100000);
+      expect(find.byKey(const ValueKey('custom-period-error')), findsOneWidget);
+      expect(find.text('종료일은 시작일 이후여야 합니다.'), findsOneWidget);
+      expect(find.byKey(const ValueKey('remaining-allowance-amount')), findsNothing);
+    });
+
+    testWidgets('기간 용돈을 비워 두면 시작일이 속한 달의 용돈을 사용한다', (tester) async {
+      _phoneView(tester);
+      final prefs = await SharedPreferences.getInstance();
+      await PersonalBudgetStore.instance.save(
+        PersonalBudget(
+          monthlyAllowance: 300000,
+          monthlyAllowanceByMonth: {'2026-12': 400000},
+          useCustomPeriod: true,
+          customStartDate: '2026-12-25',
+          customEndDate: '2027-01-24',
+        ),
+        prefs: prefs,
+      );
+      await _pumpBudgetPage(tester, spentLoader: () async => 120000);
+      expect(_textOf(tester, const ValueKey('custom-period-range-label')), '2026.12.25 ~ 2027.01.24');
+      expect(_textOf(tester, const ValueKey('summary-period-label')), '2026.12.25 ~ 2027.01.24');
+      expect(_textOf(tester, const ValueKey('remaining-allowance-amount')), '₩280,000');
+
+      // 기간 용돈을 입력하면 그 금액 기준으로 바로 바뀐다.
+      await tester.enterText(find.byKey(const ValueKey('custom-allowance-field')), '200,000');
+      await tester.pump();
+      expect(_textOf(tester, const ValueKey('remaining-allowance-amount')), '₩80,000');
+      await tester.enterText(find.byKey(const ValueKey('custom-allowance-field')), '50,000');
+      await tester.pump();
+      expect(find.text('초과 금액 ₩70,000'), findsOneWidget);
+      expect(find.byKey(const ValueKey('allowance-over-badge')), findsOneWidget);
+    });
+
+    testWidgets('English·日本語 화면에서도 월별/기간 모드 라벨이 번역되어 보인다', (tester) async {
+      _phoneView(tester);
+      await tester.pumpWidget(
+        _wrap(const PersonalBudgetPage(spentLoaderOverride: _zeroSpent), language: AppLanguage.en),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Allowance settings'), findsOneWidget);
+      expect(find.text('Monthly'), findsOneWidget);
+      expect(find.text('Custom period'), findsOneWidget);
+      expect(find.text('Default monthly allowance'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('allowance-mode-custom')));
+      await tester.pumpAndSettle();
+      expect(find.text('Start date'), findsOneWidget);
+      expect(find.text('End date'), findsOneWidget);
+      expect(find.text('Allowance for this period'), findsOneWidget);
+      expect(find.text('Select both a start date and an end date.'), findsOneWidget);
+
+      await tester.pumpWidget(
+        _wrap(const PersonalBudgetPage(spentLoaderOverride: _zeroSpent), language: AppLanguage.ja),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('おこづかい設定'), findsOneWidget);
+      expect(find.text('月別設定'), findsOneWidget);
+      expect(find.text('期間を指定'), findsOneWidget);
+    });
+  });
+
+  group('홈 남은 용돈 패널 · 기간/월별 기준', () {
+    testWidgets('기간 직접 지정이 켜져 있으면 기간 라벨과 그 기간 기준 남은 용돈을 보여 준다', (tester) async {
+      _phoneView(tester);
+      final budget = PersonalBudget(
+        monthlyAllowance: 300000,
+        useCustomPeriod: true,
+        customStartDate: '2026-12-25',
+        customEndDate: '2027-01-24',
+        customPeriodAllowance: 500000,
+      );
+      await tester.pumpWidget(
+        _wrap(
+          Scaffold(
+            body: PersonalBudgetHeroSummary(
+              mode: AppMode.personal,
+              budget: budget,
+              spent: 120000,
+              onTap: () {},
+            ),
+          ),
+        ),
+      );
+      expect(_textOf(tester, const ValueKey('home-allowance-period')), '2026.12.25 ~ 2027.01.24');
+      expect(_textOf(tester, const ValueKey('home-remaining-allowance')), '₩380,000');
+      expect(find.textContaining('사용률 24%'), findsOneWidget);
+      expect(find.textContaining('기간 용돈 지출'), findsOneWidget);
+    });
+
+    testWidgets('월별 모드에서는 선택한 달의 월별 설정값, 없으면 기본 월 용돈을 쓴다', (tester) async {
+      _phoneView(tester);
+      final budget = PersonalBudget(
+        monthlyAllowance: 300000,
+        monthlyAllowanceByMonth: {'2027-01': 500000},
+      );
+      await tester.pumpWidget(
+        _wrap(
+          Scaffold(
+            body: PersonalBudgetHeroSummary(
+              mode: AppMode.personal,
+              budget: budget,
+              spent: 100000,
+              yearMonth: '2027-01',
+              onTap: () {},
+            ),
+          ),
+        ),
+      );
+      expect(_textOf(tester, const ValueKey('home-remaining-allowance')), '₩400,000');
+      expect(find.byKey(const ValueKey('home-allowance-period')), findsNothing);
+
+      await tester.pumpWidget(
+        _wrap(
+          Scaffold(
+            body: PersonalBudgetHeroSummary(
+              mode: AppMode.personal,
+              budget: budget,
+              spent: 100000,
+              yearMonth: '2027-02',
+              onTap: () {},
+            ),
+          ),
+        ),
+      );
+      expect(_textOf(tester, const ValueKey('home-remaining-allowance')), '₩200,000');
+    });
+
+    testWidgets('기간 용돈이 비어 있으면 시작월 설정값으로 남은 용돈을 계산한다', (tester) async {
+      _phoneView(tester);
+      final budget = PersonalBudget(
+        monthlyAllowance: 300000,
+        monthlyAllowanceByMonth: {'2026-12': 400000},
+        useCustomPeriod: true,
+        customStartDate: '2026-12-25',
+        customEndDate: '2027-01-24',
+      );
+      await tester.pumpWidget(
+        _wrap(
+          Scaffold(
+            body: PersonalBudgetHeroSummary(
+              mode: AppMode.personal,
+              budget: budget,
+              spent: 120000,
+              onTap: () {},
+            ),
+          ),
+        ),
+      );
+      expect(_textOf(tester, const ValueKey('home-allowance-period')), '2026.12.25 ~ 2027.01.24');
+      expect(_textOf(tester, const ValueKey('home-remaining-allowance')), '₩280,000');
+    });
+  });
 }
 
 Future<int> _zeroSpent() async => 0;

@@ -35,6 +35,12 @@ final money = NumberFormat('#,##0', 'ko_KR');
 String formatWon(int amount) =>
     amount < 0 ? '-₩${money.format(-amount)}' : '₩${money.format(amount)}';
 
+/// `YYYY-MM`을 현재 언어의 연·월 표시(`2026년 12월` / `2026-12` / `2026年12月`)로 바꾼다.
+String _yearMonthLabel(AppStrings s, String yearMonth) {
+  final parsed = parseYearMonth(yearMonth) ?? DateTime.now();
+  return s.tr('yearMonthLabel', {'year': parsed.year, 'month': parsed.month});
+}
+
 // 화면에 영어 예외 원문이 그대로 노출되지 않도록 현재 언어 안내로 바꾼다.
 String _localizeAuthError(
   String msg, {
@@ -568,8 +574,11 @@ class _HomePageState extends State<HomePage> {
       final month = yearMonthKey(now);
       final current = rows.where((r) => (r['used_on']?.toString() ?? '').startsWith(month)).toList();
       final total = current.fold<int>(0, (a, r) => a + ((r['amount'] as num?)?.toInt() ?? 0));
-      // 용돈 차감·사용률에는 '용돈' 체크된 이번 달 개인 지출만 합산한다.
-      final allowanceSpent = sumMonthlyAllowanceSpent(current, month, budget.nonAllowanceExpenseIds);
+      // 용돈 차감·사용률에는 '용돈' 체크된 개인 지출만 합산한다.
+      // 기간 직접 지정이 켜져 있으면 그 기간(여러 달에 걸칠 수 있음) 합계를 쓴다.
+      final allowanceSpent = mode == AppMode.personal
+          ? sumAllowanceSpentForBudget(rows, month, budget)
+          : 0;
       final dailyAverage = dailyAverageSpent(total, now.day);
       // 최다 지출 분야: 이번 달 금액 합계가 가장 큰 지출 종류.
       final categoryTotals = <String, int>{};
@@ -593,7 +602,7 @@ class _HomePageState extends State<HomePage> {
             child: ListView(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
               children: [
-                _heroCard(strings, total, budget, allowanceSpent),
+                _heroCard(strings, total, budget, allowanceSpent, month),
                 const SizedBox(height: 12),
                 IntrinsicHeight(
                   child: Row(
@@ -665,7 +674,7 @@ class _HomePageState extends State<HomePage> {
 
   /// 홈 상단 히어로 카드: 스카이블루→인디고·바이올렛 그라데이션 + 이번 달 총지출 + 촬영 바로가기.
   /// 개인 모드에서는 남은 용돈 진행 바(월 수입 입력 시 남는 여유 금액까지)를 함께 보여 준다.
-  Widget _heroCard(AppStrings strings, int total, PersonalBudget budget, int spent) => Container(
+  Widget _heroCard(AppStrings strings, int total, PersonalBudget budget, int spent, String yearMonth) => Container(
     key: const ValueKey('home-hero-card'),
     padding: const EdgeInsets.all(20),
     decoration: BoxDecoration(
@@ -707,7 +716,7 @@ class _HomePageState extends State<HomePage> {
         ),
         if (mode == AppMode.personal) ...[
           const SizedBox(height: 14),
-          PersonalBudgetHeroSummary(mode: mode, budget: budget, spent: spent, onTap: _openBudget),
+          PersonalBudgetHeroSummary(mode: mode, budget: budget, spent: spent, yearMonth: yearMonth, onTap: _openBudget),
         ],
       ],
     ),
@@ -3822,13 +3831,17 @@ class PersonalBudgetHeroSummary extends StatelessWidget {
     required this.budget,
     required this.spent,
     required this.onTap,
+    this.yearMonth,
   });
 
   final AppMode mode;
   final PersonalBudget budget;
 
-  /// 이번 달 개인 영수증 지출 합계.
+  /// 해당 기간(직접 지정 기간 또는 월)의 개인 영수증 지출 합계.
   final int spent;
+
+  /// 월별 모드에서 기준으로 삼을 연·월(`YYYY-MM`). 비우면 현재 월.
+  final String? yearMonth;
   final VoidCallback onTap;
 
   @override
@@ -3836,12 +3849,27 @@ class PersonalBudgetHeroSummary extends StatelessWidget {
     // 회사 모드에서는 남은 용돈 패널을 절대 노출하지 않는다.
     if (mode != AppMode.personal) return const SizedBox.shrink();
     final s = AppStrings.of(context);
-    final hasAllowance = budget.hasAllowance;
-    final remaining = budget.remainingAllowance(spent);
-    final over = budget.overspendAmount(spent);
-    final ratio = budget.allowanceUsageRatio(spent);
-    final percent = hasAllowance ? (spent / budget.monthlyAllowance * 100).round() : 0;
-    final balance = budget.monthlyBalance;
+    final ym = yearMonth ?? yearMonthKey(DateTime.now());
+    final customPeriodActive = budget.hasActiveCustomPeriod;
+    final allowance = budget.activeAllowanceForMonth(ym);
+    final hasAllowance = allowance > 0;
+    final remaining = budget.remainingAllowanceFor(spent, yearMonth: ym);
+    final over = budget.overspendAmountFor(spent, yearMonth: ym);
+    final ratio = budget.allowanceUsageRatioFor(spent, yearMonth: ym);
+    final percent = hasAllowance ? (spent / allowance * 100).round() : 0;
+    final balance = budget.balanceForMonth(ym);
+    final periodLabel = customPeriodActive
+        ? formatCustomPeriodLabel(budget.customStartDate, budget.customEndDate)
+        : null;
+    final usedSummary = customPeriodActive
+        ? s.tr('allowanceUsedSummaryPeriod', {'percent': percent, 'spent': money.format(spent)})
+        : ym == yearMonthKey(DateTime.now())
+            ? s.tr('allowanceUsedSummary', {'percent': percent, 'spent': money.format(spent)})
+            : s.tr('allowanceUsedSummaryMonth', {
+                'percent': percent,
+                'spent': money.format(spent),
+                'month': _yearMonthLabel(s, ym),
+              });
     const white70 = Color(0xBFFFFFFF);
 
     return GestureDetector(
@@ -3879,9 +3907,23 @@ class PersonalBudgetHeroSummary extends StatelessWidget {
                   const Icon(Icons.savings_rounded, color: Colors.white, size: 20),
                   const SizedBox(width: 8),
                   Expanded(
-                    child: Text(
-                      s['allowanceNotSetHint'],
-                      style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          s['allowanceNotSetHint'],
+                          style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600),
+                        ),
+                        if (periodLabel != null)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 2),
+                            child: Text(
+                              periodLabel,
+                              key: const ValueKey('home-allowance-period'),
+                              style: const TextStyle(color: white70, fontSize: 11, fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                      ],
                     ),
                   ),
                 ],
@@ -3892,9 +3934,20 @@ class PersonalBudgetHeroSummary extends StatelessWidget {
                   const Icon(Icons.savings_rounded, color: Colors.white, size: 18),
                   const SizedBox(width: 6),
                   Expanded(
-                    child: Text(
-                      s['remainingAllowanceLabel'],
-                      style: const TextStyle(color: white70, fontSize: 13, fontWeight: FontWeight.w600),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          s['remainingAllowanceLabel'],
+                          style: const TextStyle(color: white70, fontSize: 13, fontWeight: FontWeight.w600),
+                        ),
+                        if (periodLabel != null)
+                          Text(
+                            periodLabel,
+                            key: const ValueKey('home-allowance-period'),
+                            style: const TextStyle(color: white70, fontSize: 11, fontWeight: FontWeight.w600),
+                          ),
+                      ],
                     ),
                   ),
                   Text(
@@ -3924,7 +3977,7 @@ class PersonalBudgetHeroSummary extends StatelessWidget {
                 children: [
                   Expanded(
                     child: Text(
-                      s.tr('allowanceUsedSummary', {'percent': percent, 'spent': money.format(spent)}),
+                      usedSummary,
                       style: const TextStyle(color: white70, fontSize: 11),
                     ),
                   ),
@@ -4003,8 +4056,11 @@ class _PersonalBudgetPageState extends State<PersonalBudgetPage> {
   bool _loading = true;
   int _spent = 0;
   int _idSeed = 0;
+  String _selectedMonth = yearMonthKey(DateTime.now());
   final Set<String> _expanded = {};
   final TextEditingController _allowance = TextEditingController();
+  final TextEditingController _defaultAllowance = TextEditingController();
+  final TextEditingController _customAllowance = TextEditingController();
   final TextEditingController _income = TextEditingController();
 
   @override
@@ -4016,23 +4072,49 @@ class _PersonalBudgetPageState extends State<PersonalBudgetPage> {
   @override
   void dispose() {
     _allowance.dispose();
+    _defaultAllowance.dispose();
+    _customAllowance.dispose();
     _income.dispose();
     super.dispose();
   }
 
-  /// 이번 달(`YYYY-MM`) 개인 영수증 지출 중 '용돈'으로 체크된 지출의 합계를 불러온다.
-  /// 용돈 체크를 해제한 지출 ID(기기 로컬 저장)는 제외한다.
-  Future<int> _loadMonthlySpent(PersonalBudget budget) async {
-    final now = DateTime.now();
-    final first = DateTime(now.year, now.month, 1);
-    final last = DateTime(now.year, now.month + 1, 0);
-    String d(DateTime x) => DateFormat('yyyy-MM-dd').format(x);
+  bool get _selectedMonthHasOverride => _budget.monthlyAllowanceByMonth.containsKey(_selectedMonth);
+
+  void _syncAllowanceField() {
+    final value = _budget.allowanceForMonth(_selectedMonth);
+    _allowance.text = value > 0 ? money.format(value) : '';
+  }
+
+  /// 선택한 기간(월별 모드: [_selectedMonth], 직접 지정 모드: 시작일~종료일)의
+  /// 개인·'용돈' 체크 지출 합계를 불러온다.
+  Future<int> _loadSelectedSpent(PersonalBudget budget) async {
+    final override = widget.spentLoaderOverride;
+    if (override != null) return override();
+    if (budget.useCustomPeriod) {
+      final start = budget.customStart;
+      final end = budget.customEnd;
+      if (start == null || end == null || budget.customPeriodDateError != null) return 0;
+      final rows = await db
+          .from('expenses')
+          .select('id, amount')
+          .eq('expense_type', 'personal')
+          .gte('used_on', dateOnlyKey(start))
+          .lte('used_on', dateOnlyKey(end));
+      return _sumAllowanceRows(rows, budget);
+    }
+    final month = parseYearMonth(_selectedMonth) ?? DateTime.now();
+    final first = DateTime(month.year, month.month, 1);
+    final last = DateTime(month.year, month.month + 1, 0);
     final rows = await db
         .from('expenses')
         .select('id, amount')
         .eq('expense_type', 'personal')
-        .gte('used_on', d(first))
-        .lte('used_on', d(last));
+        .gte('used_on', dateOnlyKey(first))
+        .lte('used_on', dateOnlyKey(last));
+    return _sumAllowanceRows(rows, budget);
+  }
+
+  int _sumAllowanceRows(dynamic rows, PersonalBudget budget) {
     var total = 0;
     for (final row in (rows as List)) {
       final map = row as Map;
@@ -4046,20 +4128,37 @@ class _PersonalBudgetPageState extends State<PersonalBudgetPage> {
     final budget = await PersonalBudgetStore.instance.load();
     var spent = 0;
     try {
-      spent = await (widget.spentLoaderOverride ?? () => _loadMonthlySpent(budget))();
+      spent = await _loadSelectedSpent(budget);
     } catch (e) {
       debugPrint('PersonalBudget spent load error: $e');
     }
     if (!mounted) return;
     setState(() {
       _budget = budget;
+      _selectedMonth = yearMonthKey(DateTime.now());
       _spent = spent;
-      _allowance.text = budget.monthlyAllowance > 0 ? money.format(budget.monthlyAllowance) : '';
+      _syncAllowanceField();
+      _defaultAllowance.text = budget.monthlyAllowance > 0 ? money.format(budget.monthlyAllowance) : '';
+      _customAllowance.text = budget.customPeriodAllowance != null && budget.customPeriodAllowance! > 0
+          ? money.format(budget.customPeriodAllowance!)
+          : '';
       _income.text = budget.monthlyIncome != null && budget.monthlyIncome! > 0
           ? money.format(budget.monthlyIncome!)
           : '';
       _loading = false;
     });
+  }
+
+  Future<void> _refreshSpent() async {
+    final budget = _budget;
+    var spent = 0;
+    try {
+      spent = await _loadSelectedSpent(budget);
+    } catch (e) {
+      debugPrint('PersonalBudget spent load error: $e');
+    }
+    if (!mounted) return;
+    setState(() => _spent = spent);
   }
 
   String _newId() => '${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}-${_idSeed++}';
@@ -4069,10 +4168,98 @@ class _PersonalBudgetPageState extends State<PersonalBudgetPage> {
     widget.onChanged?.call();
   }
 
+  // ---------------------------------------------------- 용돈 설정(월별·기간 직접 지정)
+
+  void _setAllowanceMode(bool custom) {
+    if (_budget.useCustomPeriod == custom) return;
+    setState(() => _budget.useCustomPeriod = custom);
+    unawaited(_persist());
+    unawaited(_refreshSpent());
+  }
+
+  void _selectMonth(String ym) {
+    if (!isValidYearMonthKey(ym)) return;
+    setState(() {
+      _selectedMonth = ym;
+      _syncAllowanceField();
+    });
+    unawaited(_refreshSpent());
+  }
+
+  void _shiftMonth(int delta) {
+    final base = parseYearMonth(_selectedMonth) ?? DateTime(DateTime.now().year, DateTime.now().month);
+    _selectMonth(yearMonthKey(DateTime(base.year, base.month + delta)));
+  }
+
+  /// 월별 모드: 선택한 달의 개별 용돈을 입력·저장한다. 0이면 개별 설정을 지워 기본값으로 되돌린다.
   void _onAllowanceChanged(String text) {
     final value = int.tryParse(text.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
-    setState(() => _budget.monthlyAllowance = value);
+    setState(() {
+      if (value > 0) {
+        _budget.monthlyAllowanceByMonth[_selectedMonth] = value;
+      } else {
+        _budget.monthlyAllowanceByMonth.remove(_selectedMonth);
+      }
+    });
     unawaited(_persist());
+  }
+
+  void _resetMonthAllowance() {
+    setState(() {
+      _budget.monthlyAllowanceByMonth.remove(_selectedMonth);
+      _syncAllowanceField();
+    });
+    unawaited(_persist());
+  }
+
+  /// 기본 월 용돈(설정하지 않은 달에 적용되는 폴백 값).
+  void _onDefaultAllowanceChanged(String text) {
+    final value = int.tryParse(text.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
+    setState(() {
+      _budget.monthlyAllowance = value;
+      if (!_selectedMonthHasOverride) _syncAllowanceField();
+    });
+    unawaited(_persist());
+  }
+
+  void _onCustomAllowanceChanged(String text) {
+    final value = int.tryParse(text.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
+    setState(() {
+      _budget.customPeriodAllowance = value > 0 ? value : null;
+    });
+    unawaited(_persist());
+  }
+
+  Future<void> _pickCustomDate({required bool isStart}) async {
+    final s = AppStrings.of(context);
+    final now = DateTime.now();
+    final start = _budget.customStart;
+    final end = _budget.customEnd;
+    final initial = (isStart ? start : end) ?? (isStart ? end : start) ?? now;
+    final firstDate = DateTime(2020, 1, 1);
+    final lastDate = DateTime(2035, 12, 31);
+    final clamped = initial.isBefore(firstDate)
+        ? firstDate
+        : initial.isAfter(lastDate)
+            ? lastDate
+            : initial;
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: clamped,
+      firstDate: firstDate,
+      lastDate: lastDate,
+      helpText: s[isStart ? 'startDateLabel' : 'endDateLabel'],
+    );
+    if (picked == null || !mounted) return;
+    setState(() {
+      if (isStart) {
+        _budget.customStartDate = dateOnlyKey(picked);
+      } else {
+        _budget.customEndDate = dateOnlyKey(picked);
+      }
+    });
+    await _persist();
+    await _refreshSpent();
   }
 
   void _onIncomeChanged(String text) {
@@ -4422,34 +4609,47 @@ class _PersonalBudgetPageState extends State<PersonalBudgetPage> {
     );
   }
 
-  /// 상단 요약·설정 카드: 월 용돈, 남은 용돈 진행 바, 월 수입(선택), 고정 지출 총액.
+  /// 상단 요약·설정 카드: 용돈 설정(월별/기간 직접 지정), 남은 용돈 진행 바, 월 수입(선택), 고정 지출 총액.
   Widget _summaryCard(AppStrings s) {
-    final hasAllowance = _budget.hasAllowance;
-    final remaining = _budget.remainingAllowance(_spent);
-    final over = _budget.overspendAmount(_spent);
-    final ratio = _budget.allowanceUsageRatio(_spent);
-    final percent = hasAllowance ? (_spent / _budget.monthlyAllowance * 100).round() : 0;
-    final balance = _budget.monthlyBalance;
+    final customMode = _budget.useCustomPeriod;
+    final customActive = customMode && _budget.hasActiveCustomPeriod;
+    final customError = _budget.customPeriodDateError;
+    final hasBothDates = _budget.hasCompleteCustomPeriodDates;
+    final allowance = customMode
+        ? (customActive ? _budget.customPeriodBaseAllowance : 0)
+        : _budget.allowanceForMonth(_selectedMonth);
+    final hasAllowance = allowance > 0;
+    final remaining = allowance - _spent;
+    final over = _spent > allowance ? _spent - allowance : 0;
+    double ratio;
+    if (allowance <= 0) {
+      ratio = _spent > 0 ? 1.0 : 0.0;
+    } else {
+      ratio = _spent / allowance;
+      if (ratio <= 0) {
+        ratio = 0.0;
+      } else if (ratio >= 1) {
+        ratio = 1.0;
+      }
+    }
+    final percent = hasAllowance ? (_spent / allowance * 100).round() : 0;
+    final balance = _budget.balanceFor(allowance);
+    final baseAllowance = _budget.monthlyAllowance;
+    final monthHasOverride = _selectedMonthHasOverride;
+    final periodLabel = _budget.hasCompleteCustomPeriodDates
+        ? formatCustomPeriodLabel(_budget.customStartDate, _budget.customEndDate)
+        : '';
+    final usedSummary = customActive
+        ? s.tr('allowanceUsedSummaryPeriod', {'percent': percent, 'spent': money.format(_spent)})
+        : _selectedMonth == yearMonthKey(DateTime.now())
+            ? s.tr('allowanceUsedSummary', {'percent': percent, 'spent': money.format(_spent)})
+            : s.tr('allowanceUsedSummaryMonth', {
+                'percent': percent,
+                'spent': money.format(_spent),
+                'month': _yearMonthLabel(s, _selectedMonth),
+              });
     const white = Colors.white;
     const white70 = Color(0xBFFFFFFF);
-    const white60 = Color(0x99FFFFFF);
-
-    InputDecoration heroFieldDecoration(String hint) => InputDecoration(
-      hintText: hint,
-      hintStyle: const TextStyle(color: white60, fontWeight: FontWeight.w500),
-      prefixText: '₩ ',
-      prefixStyle: const TextStyle(color: white, fontSize: 18, fontWeight: FontWeight.w700),
-      filled: true,
-      fillColor: Colors.white.withAlpha(38),
-      isDense: true,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
-      enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
-      focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(14),
-        borderSide: const BorderSide(color: Colors.white, width: 1.5),
-      ),
-    );
 
     return Container(
       padding: const EdgeInsets.all(18),
@@ -4461,26 +4661,47 @@ class _PersonalBudgetPageState extends State<PersonalBudgetPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(s['allowanceInputLabel'], style: const TextStyle(color: white70, fontSize: 12, fontWeight: FontWeight.w600)),
-          const SizedBox(height: 6),
-          TextField(
-            key: const ValueKey('allowance-field'),
-            controller: _allowance,
-            keyboardType: TextInputType.number,
-            onChanged: _onAllowanceChanged,
-            style: const TextStyle(color: white, fontSize: 22, fontWeight: FontWeight.w800),
-            decoration: heroFieldDecoration(s['allowanceHint']),
+          Text(
+            s['allowanceSettingsTitle'],
+            style: const TextStyle(color: white70, fontSize: 12, fontWeight: FontWeight.w600),
           ),
+          const SizedBox(height: 8),
+          _allowanceModeToggle(s),
+          const SizedBox(height: 8),
+          Text(
+            s[customMode ? 'customPeriodModeDescription' : 'monthlyModeDescription'],
+            style: const TextStyle(color: Color(0x99FFFFFF), fontSize: 11, height: 1.35),
+          ),
+          const SizedBox(height: 12),
+          if (!customMode)
+            ..._monthlyAllowanceFields(s, white, white70, baseAllowance, monthHasOverride)
+          else
+            ..._customPeriodFields(s, customError, hasBothDates, periodLabel),
           const SizedBox(height: 14),
-          if (!hasAllowance)
+          Container(height: 1, color: Colors.white.withAlpha(38)),
+          const SizedBox(height: 14),
+          if (customMode && !customActive)
+            const SizedBox.shrink()
+          else if (!hasAllowance)
             Text(s['allowanceNotSetHint'], style: const TextStyle(color: white70, fontSize: 12))
           else ...[
             Row(
               children: [
                 Expanded(
-                  child: Text(
-                    s['remainingAllowanceLabel'],
-                    style: const TextStyle(color: white70, fontSize: 14, fontWeight: FontWeight.w600),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        s['remainingAllowanceLabel'],
+                        style: const TextStyle(color: white70, fontSize: 14, fontWeight: FontWeight.w600),
+                      ),
+                      if (customActive)
+                        Text(
+                          periodLabel,
+                          key: const ValueKey('summary-period-label'),
+                          style: const TextStyle(color: white70, fontSize: 11, fontWeight: FontWeight.w600),
+                        ),
+                    ],
                   ),
                 ),
                 Text(
@@ -4510,7 +4731,7 @@ class _PersonalBudgetPageState extends State<PersonalBudgetPage> {
               children: [
                 Expanded(
                   child: Text(
-                    s.tr('allowanceUsedSummary', {'percent': percent, 'spent': money.format(_spent)}),
+                    usedSummary,
                     style: const TextStyle(color: white70, fontSize: 12),
                   ),
                 ),
@@ -4528,7 +4749,10 @@ class _PersonalBudgetPageState extends State<PersonalBudgetPage> {
             ),
           ],
           const SizedBox(height: 16),
-          Text(s['monthlyIncomeLabel'], style: const TextStyle(color: white70, fontSize: 12, fontWeight: FontWeight.w600)),
+          Text(
+            s['monthlyIncomeLabel'],
+            style: const TextStyle(color: white70, fontSize: 12, fontWeight: FontWeight.w600),
+          ),
           const SizedBox(height: 6),
           TextField(
             key: const ValueKey('income-field'),
@@ -4536,7 +4760,7 @@ class _PersonalBudgetPageState extends State<PersonalBudgetPage> {
             keyboardType: TextInputType.number,
             onChanged: _onIncomeChanged,
             style: const TextStyle(color: white, fontSize: 16, fontWeight: FontWeight.w700),
-            decoration: heroFieldDecoration(s['monthlyIncomeHint']),
+            decoration: _heroFieldDecoration(s['monthlyIncomeHint']),
           ),
           if (balance != null) ...[
             const SizedBox(height: 10),
@@ -4577,6 +4801,342 @@ class _PersonalBudgetPageState extends State<PersonalBudgetPage> {
             ],
           ),
         ],
+      ),
+    );
+  }
+
+  InputDecoration _heroFieldDecoration(String hint) => InputDecoration(
+    hintText: hint,
+    hintStyle: const TextStyle(color: Color(0x99FFFFFF), fontWeight: FontWeight.w500),
+    prefixText: '₩ ',
+    prefixStyle: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w700),
+    filled: true,
+    fillColor: Colors.white.withAlpha(38),
+    isDense: true,
+    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+    border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
+    enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
+    focusedBorder: OutlineInputBorder(
+      borderRadius: BorderRadius.circular(14),
+      borderSide: const BorderSide(color: Colors.white, width: 1.5),
+    ),
+  );
+
+  Widget _allowanceModeToggle(AppStrings s) {
+    Widget item({required Key key, required bool selected, required String label, required VoidCallback onTap}) {
+      return Expanded(
+        child: GestureDetector(
+          key: key,
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: Container(
+            padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 8),
+            decoration: BoxDecoration(
+              color: selected ? Colors.white : Colors.transparent,
+              borderRadius: BorderRadius.circular(11),
+            ),
+            child: Text(
+              label,
+              textAlign: TextAlign.center,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: selected ? PastelCandy.heroEnd : const Color(0xE6FFFFFF),
+                fontSize: 13,
+                fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: Colors.white.withAlpha(38),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Row(
+        children: [
+          item(
+            key: const ValueKey('allowance-mode-monthly'),
+            selected: !_budget.useCustomPeriod,
+            label: s['allowanceModeMonthly'],
+            onTap: () => _setAllowanceMode(false),
+          ),
+          item(
+            key: const ValueKey('allowance-mode-custom'),
+            selected: _budget.useCustomPeriod,
+            label: s['allowanceModeCustomPeriod'],
+            onTap: () => _setAllowanceMode(true),
+          ),
+        ],
+      ),
+    );
+  }
+
+  List<Widget> _monthlyAllowanceFields(
+    AppStrings s,
+    Color white,
+    Color white70,
+    int baseAllowance,
+    bool monthHasOverride,
+  ) {
+    const white60 = Color(0x99FFFFFF);
+    final fallbackHint = baseAllowance > 0
+        ? s.tr('defaultAllowanceHintValue', {'amount': money.format(baseAllowance)})
+        : s['allowanceHint'];
+    final sortedMonths = _budget.monthlyAllowanceByMonth.keys.toList()..sort();
+    return [
+      Row(
+        children: [
+          IconButton(
+            key: const ValueKey('prev-month-button'),
+            tooltip: s['prevMonthTooltip'],
+            visualDensity: VisualDensity.compact,
+            onPressed: () => _shiftMonth(-1),
+            icon: const Icon(Icons.chevron_left_rounded, color: Colors.white, size: 26),
+          ),
+          Expanded(
+            child: Text(
+              _yearMonthLabel(s, _selectedMonth),
+              key: const ValueKey('selected-month-label'),
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Colors.white, fontSize: 19, fontWeight: FontWeight.w800),
+            ),
+          ),
+          IconButton(
+            key: const ValueKey('next-month-button'),
+            tooltip: s['nextMonthTooltip'],
+            visualDensity: VisualDensity.compact,
+            onPressed: () => _shiftMonth(1),
+            icon: const Icon(Icons.chevron_right_rounded, color: Colors.white, size: 26),
+          ),
+        ],
+      ),
+      Row(
+        children: [
+          Expanded(
+            child: Text(
+              monthHasOverride ? s['monthAllowanceOverrideHint'] : s['monthAllowanceDefaultHint'],
+              key: const ValueKey('month-allowance-state-hint'),
+              style: TextStyle(color: white70, fontSize: 11, fontWeight: FontWeight.w600),
+            ),
+          ),
+          if (monthHasOverride)
+            TextButton(
+              key: const ValueKey('reset-month-allowance-button'),
+              style: TextButton.styleFrom(
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                minimumSize: const Size(0, 30),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              onPressed: _resetMonthAllowance,
+              child: Text(
+                s['resetToDefaultAllowance'],
+                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, decoration: TextDecoration.underline),
+              ),
+            ),
+        ],
+      ),
+      const SizedBox(height: 8),
+      Text(s['allowanceInputLabel'], style: TextStyle(color: white70, fontSize: 12, fontWeight: FontWeight.w600)),
+      const SizedBox(height: 6),
+      TextField(
+        key: const ValueKey('allowance-field'),
+        controller: _allowance,
+        keyboardType: TextInputType.number,
+        onChanged: _onAllowanceChanged,
+        style: TextStyle(color: white, fontSize: 22, fontWeight: FontWeight.w800),
+        decoration: _heroFieldDecoration(monthHasOverride ? s['allowanceHint'] : fallbackHint),
+      ),
+      const SizedBox(height: 12),
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            s['defaultAllowanceLabel'],
+            style: TextStyle(color: white70, fontSize: 11, fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 2),
+          Text(s['defaultAllowanceHint'], style: const TextStyle(color: white60, fontSize: 10)),
+        ],
+      ),
+      const SizedBox(height: 5),
+      TextField(
+        key: const ValueKey('default-allowance-field'),
+        controller: _defaultAllowance,
+        keyboardType: TextInputType.number,
+        onChanged: _onDefaultAllowanceChanged,
+        style: TextStyle(color: white, fontSize: 16, fontWeight: FontWeight.w700),
+        decoration: _heroFieldDecoration(s['allowanceHint']),
+      ),
+      if (sortedMonths.isNotEmpty) ...[
+        const SizedBox(height: 12),
+        Text(
+          s['monthlyAllowanceChipsTitle'],
+          style: TextStyle(color: white70, fontSize: 11, fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            for (final ym in sortedMonths)
+              GestureDetector(
+                key: ValueKey('month-chip-$ym'),
+                onTap: () => _selectMonth(ym),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: ym == _selectedMonth ? Colors.white : Colors.white.withAlpha(38),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: Colors.white.withAlpha(70)),
+                  ),
+                  child: Text(
+                    '$ym · ${formatWon(_budget.monthlyAllowanceByMonth[ym] ?? 0)}',
+                    style: TextStyle(
+                      color: ym == _selectedMonth ? PastelCandy.heroEnd : Colors.white,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ],
+    ];
+  }
+
+  List<Widget> _customPeriodFields(
+    AppStrings s,
+    CustomPeriodDateError? customError,
+    bool hasBothDates,
+    String periodLabel,
+  ) {
+    return [
+      Row(
+        children: [
+          Expanded(
+            child: _datePickerTile(
+              key: const ValueKey('custom-start-button'),
+              label: s['startDateLabel'],
+              value: _budget.customStartDate,
+              hint: s['selectDateHint'],
+              onTap: () => _pickCustomDate(isStart: true),
+            ),
+          ),
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 6),
+            child: Icon(Icons.arrow_forward_rounded, color: Color(0xBFFFFFFF), size: 16),
+          ),
+          Expanded(
+            child: _datePickerTile(
+              key: const ValueKey('custom-end-button'),
+              label: s['endDateLabel'],
+              value: _budget.customEndDate,
+              hint: s['selectDateHint'],
+              onTap: () => _pickCustomDate(isStart: false),
+            ),
+          ),
+        ],
+      ),
+      const SizedBox(height: 10),
+      if (customError == CustomPeriodDateError.endBeforeStart)
+        Container(
+          key: const ValueKey('custom-period-error'),
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          decoration: BoxDecoration(color: PastelCandy.danger, borderRadius: BorderRadius.circular(10)),
+          child: Text(
+            s['customPeriodEndBeforeStart'],
+            style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w700),
+          ),
+        )
+      else if (hasBothDates)
+        Row(
+          children: [
+            const Icon(Icons.date_range_rounded, color: Colors.white, size: 15),
+            const SizedBox(width: 5),
+            Expanded(
+              child: Text(
+                periodLabel,
+                key: const ValueKey('custom-period-range-label'),
+                style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w700),
+              ),
+            ),
+          ],
+        )
+      else
+        Text(
+          s['customPeriodIncomplete'],
+          key: const ValueKey('custom-period-incomplete'),
+          style: const TextStyle(color: Color(0xE6FFFFFF), fontSize: 11, fontWeight: FontWeight.w600),
+        ),
+      const SizedBox(height: 12),
+      Text(
+        s['customPeriodAllowanceLabel'],
+        style: const TextStyle(color: Color(0xBFFFFFFF), fontSize: 12, fontWeight: FontWeight.w600),
+      ),
+      const SizedBox(height: 6),
+      TextField(
+        key: const ValueKey('custom-allowance-field'),
+        controller: _customAllowance,
+        keyboardType: TextInputType.number,
+        onChanged: _onCustomAllowanceChanged,
+        style: const TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.w800),
+        decoration: _heroFieldDecoration(s['allowanceHint']),
+      ),
+      const SizedBox(height: 5),
+      Text(
+        s['customPeriodAllowanceHint'],
+        style: const TextStyle(color: Color(0x99FFFFFF), fontSize: 10, height: 1.3),
+      ),
+    ];
+  }
+
+  Widget _datePickerTile({
+    required Key key,
+    required String label,
+    required String? value,
+    required String hint,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      key: key,
+      borderRadius: BorderRadius.circular(14),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(color: Colors.white.withAlpha(38), borderRadius: BorderRadius.circular(14)),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(label, style: const TextStyle(color: Color(0xBFFFFFFF), fontSize: 11, fontWeight: FontWeight.w600)),
+            const SizedBox(height: 3),
+            Row(
+              children: [
+                const Icon(Icons.calendar_today_rounded, color: Color(0xBFFFFFFF), size: 14),
+                const SizedBox(width: 5),
+                Expanded(
+                  child: Text(
+                    value ?? hint,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: value == null ? const Color(0x99FFFFFF) : Colors.white,
+                      fontSize: 13,
+                      fontWeight: value == null ? FontWeight.w500 : FontWeight.w800,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }

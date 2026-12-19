@@ -305,4 +305,263 @@ void main() {
       expect(loaded.fixedExpenseTotal, 150000);
     });
   });
+
+  group('월별 용돈 설정(monthlyAllowanceByMonth)', () {
+    test('설정한 달은 그 달의 용돈을 쓰고, 설정하지 않은 달은 기본 월 용돈으로 폴백한다', () {
+      final budget = PersonalBudget(
+        monthlyAllowance: 300000,
+        monthlyAllowanceByMonth: {'2026-12': 400000, '2027-01': 500000},
+      );
+      expect(budget.allowanceForMonth('2026-12'), 400000);
+      expect(budget.allowanceForMonth('2027-01'), 500000);
+      expect(budget.allowanceForMonth('2027-02'), 300000);
+      expect(budget.allowanceForMonth('2026-11'), 300000);
+      expect(budget.hasAllowanceForMonth('2026-12'), isTrue);
+    });
+
+    test('월별 용돈을 비워 둔 예산도 기본 월 용돈으로 동작한다', () {
+      final budget = PersonalBudget(monthlyAllowance: 300000);
+      expect(budget.monthlyAllowanceByMonth, isEmpty);
+      expect(budget.allowanceForMonth('2026-12'), 300000);
+      expect(PersonalBudget().hasAllowanceForMonth('2026-12'), isFalse);
+      expect(PersonalBudget(monthlyAllowanceByMonth: {'2026-12': 200000}).hasAllowanceForMonth('2026-12'), isTrue);
+      expect(PersonalBudget(monthlyAllowanceByMonth: {'2026-12': 200000}).allowanceForMonth('2027-01'), 0);
+    });
+
+    test('선택한 달 기준 남은 용돈·사용률·초과 금액·남는 여유 금액을 계산한다', () {
+      final budget = PersonalBudget(
+        monthlyAllowance: 300000,
+        monthlyAllowanceByMonth: {'2026-12': 400000},
+        monthlyIncome: 1000000,
+        groups: [FixedExpenseGroup(id: 'g1', name: '관리비', amount: 200000)],
+      );
+      expect(budget.remainingAllowanceFor(100000, yearMonth: '2026-12'), 300000);
+      expect(budget.allowanceUsageRatioFor(200000, yearMonth: '2026-12'), closeTo(0.5, 0.0001));
+      expect(budget.overspendAmountFor(450000, yearMonth: '2026-12'), 50000);
+      expect(budget.balanceForMonth('2026-12'), 1000000 - 200000 - 400000);
+      // 설정하지 않은 달은 기본 월 용돈(300,000)으로 계산한다.
+      expect(budget.remainingAllowanceFor(100000, yearMonth: '2027-01'), 200000);
+      expect(budget.balanceForMonth('2027-01'), 1000000 - 200000 - 300000);
+    });
+
+    test('잘못된 달 키·0원 이하는 저장하지 않는다', () {
+      final budget = PersonalBudget(
+        monthlyAllowance: 100000,
+        monthlyAllowanceByMonth: {
+          '2026-13': 50000,
+          '2026-00': 50000,
+          'bad': 1000,
+          '2026-12': 0,
+          ' 2026-11 ': 200000,
+        },
+      );
+      expect(budget.monthlyAllowanceByMonth, {'2026-11': 200000});
+      final parsed = PersonalBudget.fromJsonString(
+        '{"monthlyAllowance":100000,"monthlyAllowanceByMonth":{"2027-01":"450,000","bad":10,"2027-02":0}}',
+      );
+      expect(parsed.monthlyAllowanceByMonth, {'2027-01': 450000});
+    });
+  });
+
+  group('기간 직접 지정(custom period)', () {
+    final rows = <Map<String, dynamic>>[
+      {'id': 'a', 'expense_type': 'personal', 'used_on': '2026-12-24', 'amount': 10000},
+      {'id': 'b', 'expense_type': 'personal', 'used_on': '2026-12-25', 'amount': 10000},
+      {'id': 'c', 'expense_type': 'personal', 'used_on': '2027-01-10', 'amount': 20000},
+      {'id': 'd', 'expense_type': 'personal', 'used_on': '2027-01-24', 'amount': 30000},
+      {'id': 'e', 'expense_type': 'personal', 'used_on': '2027-01-25', 'amount': 40000},
+      {'id': 'f', 'expense_type': 'personal', 'used_on': '2027-01-10', 'amount': 50000},
+      {'id': 'g', 'expense_type': 'company', 'used_on': '2027-01-10', 'amount': 60000},
+      {'expense_type': 'personal', 'used_on': '2027-01-02', 'amount': 7000},
+    ];
+
+    test('시작일·종료일 경계를 포함하고, 개인·용돈 체크된 지출만 합산한다', () {
+      // 경계일 12-25/01-24 포함, 전후 12-24/01-25 제외, 용돈 체크 해제 f 제외, 회사 지출 g 제외.
+      expect(
+        sumAllowanceSpentInRange(rows, '2026-12-25', '2027-01-24', {'f'}),
+        10000 + 20000 + 30000 + 7000,
+      );
+      // 종료일만 빠지면 양 끝 포함 범위에서 01-24(30,000)가 빠진다.
+      expect(
+        sumAllowanceSpentInRange(rows, '2026-12-25', '2027-01-23', {'f'}),
+        10000 + 20000 + 7000,
+      );
+      expect(sumAllowanceSpentInRange(rows, '2027-01-10', '2027-01-10', {'f'}), 20000);
+      expect(sumAllowanceSpentInRange(rows, '2027-02-01', '2027-02-28', {'f'}), 0);
+    });
+
+    test('직접 지정 기간이 활성이면 여러 달에 걸친 기간 합계를 쓰고, 아니면 월 합계를 쓴다', () {
+      final custom = PersonalBudget(
+        monthlyAllowance: 300000,
+        useCustomPeriod: true,
+        customStartDate: '2026-12-25',
+        customEndDate: '2027-01-24',
+        customPeriodAllowance: 500000,
+        nonAllowanceExpenseIds: {'f'},
+      );
+      expect(custom.hasActiveCustomPeriod, isTrue);
+      expect(sumAllowanceSpentForBudget(rows, '2026-12', custom), 10000 + 20000 + 30000 + 7000);
+      expect(sumAllowanceSpentForBudget(rows, '2027-01', custom), 10000 + 20000 + 30000 + 7000);
+
+      final monthly = PersonalBudget(
+        monthlyAllowance: 300000,
+        monthlyAllowanceByMonth: {'2026-12': 400000},
+        nonAllowanceExpenseIds: {'f'},
+      );
+      expect(monthly.hasActiveCustomPeriod, isFalse);
+      expect(sumAllowanceSpentForBudget(rows, '2026-12', monthly), 10000 + 10000);
+      expect(sumAllowanceSpentForBudget(rows, '2027-01', monthly), 20000 + 30000 + 40000 + 7000);
+    });
+
+    test('기간 용돈이 비어 있으면 시작월 설정값, 없으면 기본 월 용돈으로 폴백한다', () {
+      final byStartMonth = PersonalBudget(
+        monthlyAllowance: 300000,
+        monthlyAllowanceByMonth: {'2026-12': 400000},
+        useCustomPeriod: true,
+        customStartDate: '2026-12-25',
+        customEndDate: '2027-01-24',
+      );
+      expect(byStartMonth.customPeriodAllowance, isNull);
+      expect(byStartMonth.customPeriodBaseAllowance, 400000);
+      expect(byStartMonth.activeAllowanceForMonth('2027-01'), 400000);
+      expect(byStartMonth.remainingAllowanceFor(120000, yearMonth: '2027-01'), 280000);
+
+      final byDefault = PersonalBudget(
+        monthlyAllowance: 300000,
+        useCustomPeriod: true,
+        customStartDate: '2027-02-01',
+        customEndDate: '2027-02-28',
+      );
+      expect(byDefault.customPeriodBaseAllowance, 300000);
+
+      final withCustomAmount = PersonalBudget(
+        monthlyAllowance: 300000,
+        monthlyAllowanceByMonth: {'2026-12': 400000},
+        useCustomPeriod: true,
+        customStartDate: '2026-12-25',
+        customEndDate: '2027-01-24',
+        customPeriodAllowance: 150000,
+      );
+      expect(withCustomAmount.customPeriodBaseAllowance, 150000);
+      expect(withCustomAmount.remainingAllowanceFor(200000, yearMonth: '2026-12'), -50000);
+      expect(withCustomAmount.overspendAmountFor(200000, yearMonth: '2026-12'), 50000);
+      expect(withCustomAmount.allowanceUsageRatioFor(200000, yearMonth: '2026-12'), 1.0);
+      expect(withCustomAmount.hasAllowance, isTrue);
+    });
+
+    test('날짜 역전은 검증 오류를 돌려주고 활성 기간으로 보지 않는다', () {
+      final reversed = PersonalBudget(
+        useCustomPeriod: true,
+        customStartDate: '2027-01-24',
+        customEndDate: '2026-12-25',
+        customPeriodAllowance: 300000,
+      );
+      expect(reversed.customPeriodDateError, CustomPeriodDateError.endBeforeStart);
+      expect(reversed.hasActiveCustomPeriod, isFalse);
+      expect(reversed.activeAllowanceForMonth('2026-12'), 0);
+
+      final sameDay = PersonalBudget(
+        useCustomPeriod: true,
+        customStartDate: '2026-12-25',
+        customEndDate: '2026-12-25',
+      );
+      expect(sameDay.customPeriodDateError, isNull);
+      expect(sameDay.hasActiveCustomPeriod, isTrue);
+
+      // 형식·달력에 없는 날짜는 무시한다.
+      expect(parseDateOnly('2026-02-30'), isNull);
+      expect(parseDateOnly('2026-12-25'), DateTime(2026, 12, 25));
+      expect(normalizeDateOnly('2026-12-25T10:00:00'), '2026-12-25');
+      expect(
+        PersonalBudget.fromJsonString('{"customStartDate":"bad","customEndDate":"2026-12-25"}').customStartDate,
+        isNull,
+      );
+    });
+
+    test('기간 표시 라벨은 같은 해면 짧게, 해가 다르면 연도를 포함한다', () {
+      expect(formatCustomPeriodLabel('2026-12-25', '2027-01-24'), '2026.12.25 ~ 2027.01.24');
+      expect(formatCustomPeriodLabel('2026-03-01', '2026-03-31'), '3.1 ~ 3.31');
+      expect(formatCustomPeriodLabel(null, '2026-03-31'), '');
+      expect(formatCustomPeriodLabel('2026-03-01', 'bad'), '');
+    });
+  });
+
+  group('월별·기간 설정 JSON 직렬화·영속화·마이그레이션', () {
+    test('월별 용돈 맵과 직접 지정 기간을 JSON으로 저장하고 그대로 복원한다', () {
+      final original = PersonalBudget(
+        monthlyAllowance: 300000,
+        monthlyIncome: 2000000,
+        monthlyAllowanceByMonth: {'2027-01': 500000, '2026-12': 400000},
+        useCustomPeriod: true,
+        customStartDate: '2026-12-25',
+        customEndDate: '2027-01-24',
+        customPeriodAllowance: 450000,
+        groups: [FixedExpenseGroup(id: 'g1', name: '관리비', amount: 150000)],
+        nonAllowanceExpenseIds: {'exp-9'},
+      );
+      final restored = PersonalBudget.fromJsonString(original.toJsonString());
+      expect(restored.monthlyAllowance, 300000);
+      expect(restored.monthlyAllowanceByMonth, {'2026-12': 400000, '2027-01': 500000});
+      expect(restored.useCustomPeriod, isTrue);
+      expect(restored.customStartDate, '2026-12-25');
+      expect(restored.customEndDate, '2027-01-24');
+      expect(restored.customPeriodAllowance, 450000);
+      expect(restored.nonAllowanceExpenseIds, {'exp-9'});
+      expect(restored.fixedExpenseTotal, 150000);
+      expect(restored.customPeriodBaseAllowance, 450000);
+      expect(restored.monthlyBalance, 2000000 - 150000 - 450000);
+    });
+
+    test('기존 저장 데이터(새 필드 없음)도 손실 없이 호환된다', () {
+      const legacyJson =
+          '{"version":1,"monthlyAllowance":300000,"monthlyIncome":2000000,'
+          '"groups":[{"id":"g1","name":"관리비","amount":150000}],'
+          '"nonAllowanceExpenseIds":["exp-2"]}';
+      final legacy = PersonalBudget.fromJsonString(legacyJson);
+      expect(legacy.monthlyAllowance, 300000);
+      expect(legacy.monthlyIncome, 2000000);
+      expect(legacy.fixedExpenseTotal, 150000);
+      expect(legacy.nonAllowanceExpenseIds, {'exp-2'});
+      expect(legacy.monthlyAllowanceByMonth, isEmpty);
+      expect(legacy.useCustomPeriod, isFalse);
+      expect(legacy.customStartDate, isNull);
+      expect(legacy.customEndDate, isNull);
+      expect(legacy.customPeriodAllowance, isNull);
+      expect(legacy.allowanceForMonth('2026-12'), 300000);
+      expect(legacy.monthlyBalance, 2000000 - 150000 - 300000);
+      // 다시 저장하면 새 필드가 함께 보존되고 월 용돈도 유지된다.
+      final resaved = PersonalBudget.fromJsonString(legacy.toJsonString());
+      expect(resaved.monthlyAllowance, 300000);
+      expect(resaved.groups.single.total, 150000);
+    });
+
+    test('shared_preferences에 월별 용돈 맵과 직접 지정 기간을 저장하고 다시 불러온다', () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final budget = PersonalBudget(
+        monthlyAllowance: 300000,
+        monthlyAllowanceByMonth: {'2026-12': 400000, '2027-01': 500000},
+        useCustomPeriod: true,
+        customStartDate: '2026-12-25',
+        customEndDate: '2027-01-24',
+        customPeriodAllowance: 450000,
+      );
+      await PersonalBudgetStore.instance.save(budget, prefs: prefs);
+      final raw = prefs.getString(personalBudgetPrefsKey) ?? '';
+      expect(raw, contains('monthlyAllowanceByMonth'));
+      expect(raw, contains('2026-12'));
+      expect(raw, contains('400000'));
+      expect(raw, contains('useCustomPeriod'));
+
+      final loaded = await PersonalBudgetStore.instance.load(prefs: prefs);
+      expect(loaded.monthlyAllowanceByMonth, {'2026-12': 400000, '2027-01': 500000});
+      expect(loaded.useCustomPeriod, isTrue);
+      expect(loaded.customStartDate, '2026-12-25');
+      expect(loaded.customEndDate, '2027-01-24');
+      expect(loaded.customPeriodAllowance, 450000);
+      expect(loaded.hasActiveCustomPeriod, isTrue);
+      expect(loaded.allowanceForMonth('2027-01'), 500000);
+      expect(loaded.allowanceForMonth('2027-02'), 300000);
+    });
+  });
 }

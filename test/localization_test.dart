@@ -233,5 +233,50 @@ void main() {
       expect(AppStrings.english['allowanceExcludedBadge'], 'Not allowance');
       expect(AppStrings.japanese['allowanceExcludedBadge'], 'おこづかい対象外');
     });
+
+    test('월별 용돈·기간 직접 지정 라벨과 검증 문구가 3개 언어로 있다', () {
+      expect(AppStrings.korean['allowanceModeMonthly'], '월별 설정');
+      expect(AppStrings.english['allowanceModeMonthly'], 'Monthly');
+      expect(AppStrings.japanese['allowanceModeMonthly'], '月別設定');
+      expect(AppStrings.korean['allowanceModeCustomPeriod'], '기간 직접 지정');
+      expect(AppStrings.english['allowanceModeCustomPeriod'], 'Custom period');
+      expect(AppStrings.japanese['allowanceModeCustomPeriod'], '期間を指定');
+      expect(AppStrings.korean['startDateLabel'], '시작일');
+      expect(AppStrings.english['startDateLabel'], 'Start date');
+      expect(AppStrings.japanese['startDateLabel'], '開始日');
+      expect(AppStrings.korean['endDateLabel'], '종료일');
+      expect(AppStrings.english['endDateLabel'], 'End date');
+      expect(AppStrings.japanese['endDateLabel'], '終了日');
+      expect(AppStrings.korean['customPeriodAllowanceLabel'], '이 기간 용돈');
+      expect(AppStrings.english['customPeriodAllowanceLabel'], 'Allowance for this period');
+      expect(AppStrings.japanese['customPeriodAllowanceLabel'], 'この期間のおこづかい');
+      expect(AppStrings.korean['resetToDefaultAllowance'], '기본값으로 복귀');
+      expect(AppStrings.english['resetToDefaultAllowance'], 'Reset to default');
+      expect(AppStrings.japanese['resetToDefaultAllowance'], '基本値に戻す');
+      expect(AppStrings.korean['customPeriodEndBeforeStart'], '종료일은 시작일 이후여야 합니다.');
+      expect(AppStrings.english['customPeriodEndBeforeStart'], 'End date must be on or after the start date.');
+      expect(AppStrings.japanese['customPeriodEndBeforeStart'], '終了日は開始日以降にしてください。');
+      for (final key in [
+        'allowanceSettingsTitle',
+        'allowanceModeMonthly',
+        'allowanceModeCustomPeriod',
+        'startDateLabel',
+        'endDateLabel',
+        'selectDateHint',
+        'customPeriodAllowanceLabel',
+        'customPeriodAllowanceHint',
+        'customPeriodEndBeforeStart',
+        'customPeriodIncomplete',
+        'resetToDefaultAllowance',
+        'defaultAllowanceLabel',
+        'monthlyModeDescription',
+        'customPeriodModeDescription',
+        'allowanceUsedSummaryPeriod',
+      ]) {
+        for (final language in AppLanguage.values) {
+          expect(AppStrings.tableFor(language)[key]?.trim(), isNotEmpty, reason: '${language.code}:$key');
+        }
+      }
+    });
   });
 }
