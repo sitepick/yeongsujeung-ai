@@ -121,15 +121,8 @@ class BatchReceiptItem {
   }
 
   /// 저장 전 값 검사를 한다. 문제가 있으면 카드 번호 없이 사유만 돌려준다(화면에서 'N번 사진: 사유'로 안내).
-  String? validate({required bool isCompany}) {
-    if (!isValidReceiptDate(usedOn.text.trim())) {
-      return '사용 날짜를 정확히 입력해 주세요. (예: 2026-12-18)';
-    }
-    if (amountValue <= 0) return '금액을 확인해 주세요.';
-    if (purpose.text.trim().isEmpty) return '사용 용도를 입력해 주세요.';
-    if (isCompany && place.text.trim().isEmpty) return '사용 장소를 입력해 주세요.';
-    return null;
-  }
+  /// 사용 용도·사용 장소는 선택 입력이라 비어 있어도 통과한다.
+  String? validate() => validateExpenseFields(usedOn: usedOn.text, amount: amountValue);
 
   void dispose() {
     usedOn.dispose();
@@ -140,6 +133,16 @@ class BatchReceiptItem {
     place.dispose();
     memo.dispose();
   }
+}
+
+/// 지출 저장의 필수 항목만 검사한다. 사용 용도·사용 장소는 선택 입력이라 검사하지 않는다.
+/// 단일 등록·일괄 등록·상세 수정이 모두 같은 규칙을 쓰도록 한곳에 모았다.
+String? validateExpenseFields({required String usedOn, required int amount}) {
+  if (!isValidReceiptDate(usedOn.trim())) {
+    return '사용 날짜를 정확히 입력해 주세요. (예: 2026-12-18)';
+  }
+  if (amount <= 0) return '금액을 확인해 주세요.';
+  return null;
 }
 
 /// 사용 날짜가 실제 달력에 있는 'YYYY-MM-DD' 형식인지 확인한다.

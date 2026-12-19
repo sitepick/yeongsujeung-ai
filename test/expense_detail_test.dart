@@ -23,7 +23,48 @@ Map<String, dynamic> _expense({
   'memo': memo,
 };
 
+/// 상세 화면을 밀어 열고, 저장 후 돌아온 결과(true/false)를 돌려받도록 감싼다.
+Future<bool? Function()> _pushDetail(
+  WidgetTester tester, {
+  required Map<String, dynamic> expense,
+  required AppMode mode,
+}) async {
+  bool? result;
+  var finished = false;
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Builder(
+        builder: (context) => Scaffold(
+          body: Center(
+            child: ElevatedButton(
+              onPressed: () async {
+                result = await Navigator.of(context).push<bool>(
+                  MaterialPageRoute(
+                    builder: (_) => ExpenseDetailPage(expense: expense, mode: mode),
+                  ),
+                );
+                finished = true;
+              },
+              child: const Text('상세 열기'),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.tap(find.text('상세 열기'));
+  await tester.pumpAndSettle();
+  return () {
+    expect(finished, isTrue, reason: '상세 화면이 저장 후 닫혀야 한다');
+    return result;
+  };
+}
+
 void main() {
+  tearDown(() {
+    ExpenseDetailPage.updateOverride = null;
+  });
+
   testWidgets('개인 지출 상세 화면에는 사진 없음 안내와 저장된 내용, 수정·삭제 버튼이 보인다', (tester) async {
     tester.view.physicalSize = const Size(1200, 3000);
     tester.view.devicePixelRatio = 1.0;
@@ -93,5 +134,105 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('이 지출 내역과 영수증을 삭제할까요?'), findsNothing);
     expect(find.text('지출 상세'), findsOneWidget);
+  });
+
+  testWidgets('개인 지출: 사용 용도를 비워도 수정 저장할 수 있고 빈 용도는 빈 문자열, 장소·비고는 null로 보낸다', (tester) async {
+    tester.view.physicalSize = const Size(1200, 3000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final updates = <Map<String, dynamic>>[];
+    ExpenseDetailPage.updateOverride = (id, values) async {
+      updates.add({'id': id, ...values});
+    };
+
+    final result = await _pushDetail(
+      tester,
+      expense: _expense(category: 'meal', purpose: ''),
+      mode: AppMode.personal,
+    );
+
+    await tester.tap(find.widgetWithText(FilledButton, '수정 저장'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('사용 용도를 입력해 주세요.'), findsNothing);
+    expect(updates.length, 1);
+    expect(updates.single['id'], '11111111-1111-1111-1111-111111111111');
+    expect(updates.single['purpose'], '');
+    expect(updates.single['place'], isNull);
+    expect(updates.single['memo'], isNull);
+    expect(result(), isTrue);
+    expect(find.text('지출 상세'), findsNothing);
+  });
+
+  testWidgets('회사 지출: 사용 용도·사용 장소를 비워도 수정 저장할 수 있고 빈 값은 빈 문자열·null로 보낸다', (tester) async {
+    tester.view.physicalSize = const Size(1200, 3000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final updates = <Map<String, dynamic>>[];
+    ExpenseDetailPage.updateOverride = (id, values) async {
+      updates.add({'id': id, ...values});
+    };
+
+    final result = await _pushDetail(
+      tester,
+      expense: _expense(expenseType: 'company', category: 'meal', purpose: '', place: '', memo: ''),
+      mode: AppMode.company,
+    );
+
+    await tester.tap(find.widgetWithText(FilledButton, '수정 저장'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('사용 용도를 입력해 주세요.'), findsNothing);
+    expect(find.textContaining('사용 장소를 입력해 주세요.'), findsNothing);
+    expect(updates.length, 1);
+    expect(updates.single['purpose'], '');
+    expect(updates.single['place'], isNull);
+    expect(updates.single['memo'], isNull);
+    expect(result(), isTrue);
+  });
+
+  testWidgets('목록 항목 오른쪽에는 금액과 눌러서 수정·삭제 아이콘·툴팁이 보인다', (tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: ListTile(
+            title: Text('점심 식사'),
+            trailing: ExpenseTrailing(amount: 12000),
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('₩12,000'), findsOneWidget);
+    expect(find.byIcon(Icons.edit_outlined), findsOneWidget);
+    expect(find.byTooltip('눌러서 수정·삭제'), findsOneWidget);
+  });
+
+  testWidgets('내역 화면 기간 필터에는 이번 달·지난달·전체·직접 선택이 있고 엑셀 버튼은 한 줄 라벨이다', (tester) async {
+    // 일반 휴대폰 폭(360dp)에서도 필터 4개와 버튼 라벨이 깨지거나 넘치지 않는지 본다.
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    // Supabase를 초기화하지 않아 목록 조회는 오류 상태가 되지만, 상단 기간 필터와 버튼은 그대로 그려진다.
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: ExpensesPage(mode: AppMode.personal))));
+    await tester.pump();
+
+    expect(find.text('이번 달'), findsOneWidget);
+    expect(find.text('지난달'), findsOneWidget);
+    expect(find.text('전체'), findsOneWidget);
+    expect(find.text('직접 선택'), findsOneWidget);
+    expect(find.text('엑셀 저장'), findsOneWidget);
+    expect(find.textContaining('엑셀(.xlsx)'), findsNothing);
+    final excelLabel = tester.widget<Text>(find.text('엑셀 저장'));
+    expect(excelLabel.maxLines, 1);
+
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
   });
 }

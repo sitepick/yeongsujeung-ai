@@ -23,7 +23,8 @@ create table if not exists public.expenses (
   used_on date not null,
   amount bigint not null check (amount >= 0),
   merchant_name text,
-  purpose text not null,
+  -- 사용 용도는 선택 입력이라 비어 있으면 빈 문자열 ''을 저장한다.
+  purpose text not null default '',
   place text,
   memo text,
   category text not null default 'other'
@@ -34,6 +35,9 @@ create table if not exists public.expenses (
   updated_at timestamptz not null default now(),
   check (expense_type = 'company' or (place is null and memo is null))
 );
+
+-- 이미 만든 테이블에도 사용 용도 기본값('')을 맞춰 빈 용도를 안전하게 저장할 수 있게 한다.
+alter table public.expenses alter column purpose set default '';
 
 create index if not exists expenses_user_date_idx on public.expenses(user_id, used_on desc);
 create index if not exists receipts_user_created_idx on public.receipts(user_id, created_at desc);

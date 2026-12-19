@@ -46,6 +46,7 @@ class ReceiptSavePayload {
   final String category;
 
   /// '[직접분류] 분류명 | 용도' 형식일 수 있는 저장용 purpose.
+  /// 사용 용도는 선택 입력이라 비어 있으면 빈 문자열 `''`로 저장한다(DB `purpose` 컬럼이 NOT NULL).
   final String purpose;
 
   final String ocrText;
@@ -56,7 +57,10 @@ class ReceiptSavePayload {
   /// expenses.category_source ('ocr_rule_suggestion' / 'ai_gemini' / 'manual').
   final String categorySource;
 
+  /// 회사 지출의 사용 장소(선택 입력). 비어 있으면 null로 저장한다.
   final String? place;
+
+  /// 회사 지출의 비고(선택 입력). 비어 있으면 null로 저장한다.
   final String? memo;
 
   /// 영수증 사진 파일(선택). 없으면 사진 없이 저장한다.
@@ -103,6 +107,35 @@ class ReceiptSaveService {
     return user?.id;
   }
 
+  /// expenses 테이블에 넣을 행을 만든다.
+  ///
+  /// - `purpose`는 NOT NULL 컬럼이라 사용 용도가 비어 있어도 `''`로 넣는다.
+  /// - `place`·`memo`는 회사 지출에서만 저장하고, 비어 있으면 null로 넣는다.
+  ///   (개인 지출은 DB 체크 제약에 따라 항상 null)
+  @visibleForTesting
+  static Map<String, dynamic> buildExpenseRow(ReceiptSavePayload payload, String receiptId) {
+    final isCompany = payload.expenseType == 'company';
+    String? trimToNull(String? value) {
+      final text = value?.trim() ?? '';
+      return text.isEmpty ? null : text;
+    }
+
+    return {
+      'user_id': payload.userId,
+      'receipt_id': receiptId,
+      'expense_type': payload.expenseType,
+      'used_on': payload.usedOn,
+      'amount': payload.amount,
+      'merchant_name': payload.merchantName,
+      'purpose': payload.purpose.trim(),
+      'place': isCompany ? trimToNull(payload.place) : null,
+      'memo': isCompany ? trimToNull(payload.memo) : null,
+      'category': payload.category,
+      'category_source': payload.categorySource,
+      'is_confirmed': true,
+    };
+  }
+
   /// 영수증 1건을 저장하고 새 receipts 행의 id를 돌려준다.
   static Future<String> save(ReceiptSavePayload payload) async {
     final override = saveOverride;
@@ -142,20 +175,7 @@ class ReceiptSaveService {
         })
         .select('id')
         .single();
-    await db.from('expenses').insert({
-      'user_id': payload.userId,
-      'receipt_id': receipt['id'],
-      'expense_type': payload.expenseType,
-      'used_on': payload.usedOn,
-      'amount': payload.amount,
-      'merchant_name': payload.merchantName,
-      'purpose': payload.purpose,
-      'place': payload.expenseType == 'company' ? payload.place : null,
-      'memo': payload.expenseType == 'company' ? payload.memo : null,
-      'category': payload.category,
-      'category_source': payload.categorySource,
-      'is_confirmed': true,
-    });
+    await db.from('expenses').insert(buildExpenseRow(payload, receipt['id'].toString()));
     return id;
   }
 }

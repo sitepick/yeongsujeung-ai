@@ -14,7 +14,6 @@ import 'package:share_plus/share_plus.dart' show ShareParams, SharePlus;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'ad_service.dart';
-import 'ai_credit_store.dart';
 import 'error_messages.dart';
 import 'expense_export.dart';
 import 'expense_format.dart';
@@ -48,8 +47,15 @@ void _showSnack(BuildContext context, String message) {
     ..showSnackBar(SnackBar(content: Text(message)));
 }
 
-/// 사용 날짜가 실제 달력에 있는 'YYYY-MM-DD' 형식인지 확인한다.
-bool _isValidDate(String text) => isValidReceiptDate(text);
+/// 저장한 지출 날짜가 이번 달(기기 현재 월)이 아닌지 확인한다.
+/// 기본 내역 조회가 '이번 달'이라 저장 직후 내역에 안 보일 수 있어 안내 문구에 쓴다.
+bool _isOutsideCurrentMonth(String usedOn) {
+  final thisMonth = DateFormat('yyyy-MM').format(DateTime.now());
+  return !usedOn.trim().startsWith(thisMonth);
+}
+
+/// 이번 달이 아닌 날짜를 저장했을 때 덧붙이는 안내 문구.
+const String _outOfMonthSaveHint = "내역 탭 → '전체' 또는 해당 월에서 확인할 수 있습니다.";
 
 /// 개인 지출 관리 모드와 회사 지출 관리 모드.
 enum AppMode { personal, company }
@@ -385,7 +391,8 @@ class _HomePageState extends State<HomePage> {
         .from('expenses')
         .select()
         .eq('expense_type', mode.expenseType)
-        .order('used_on', ascending: false);
+        .order('used_on', ascending: false)
+        .order('created_at', ascending: false);
     return List<Map<String, dynamic>>.from(rows as List);
   }
 
@@ -425,7 +432,8 @@ class _HomePageState extends State<HomePage> {
       final canSignOut = user != null && !user.isAnonymous;
       final pages = [
         _dashboard(),
-        ExpensesPage(key: ValueKey('list-${mode.name}-$_refreshTick'), mode: mode, onChanged: _refreshAll),
+        // refreshTick이 바뀌면 목록만 다시 불러온다. 선택한 기간 필터(전체 등)는 유지된다.
+        ExpensesPage(key: ValueKey('list-${mode.name}'), mode: mode, refreshTick: _refreshTick, onChanged: _refreshAll),
         ReceiptEntryPage(key: ValueKey('entry-${mode.name}'), mode: mode, onChanged: _refreshAll),
         StatisticsPage(key: ValueKey('stats-${mode.name}-$_refreshTick'), mode: mode),
         const SettingsPage(),
@@ -504,14 +512,20 @@ class _HomePageState extends State<HomePage> {
             ),
             const SizedBox(height: 24),
             const Text('최근 지출', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-            ...current.take(5).map(
+            if (s.hasData && rows.isEmpty)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 8),
+                child: Text('아직 저장된 지출이 없습니다.'),
+              ),
+            // 최근 지출은 이번 달에 저장된 것뿐 아니라 날짜와 상관없이 최근 5건을 보여 준다.
+            ...rows.take(5).map(
               (r) => ListTile(
                 contentPadding: EdgeInsets.zero,
                 onTap: () => _openDetail(r),
                 leading: Icon(mode == AppMode.company ? Icons.business : Icons.person),
                 title: Text(purposeDisplayText(r['purpose']?.toString())),
                 subtitle: Text('${r['used_on']} · ${categoryDisplayLabel(r['category']?.toString(), r['purpose']?.toString())}'),
-                trailing: Text('₩${money.format((r['amount'] as num?)?.toInt() ?? 0)}'),
+                trailing: ExpenseTrailing(amount: (r['amount'] as num?)?.toInt() ?? 0),
               ),
             ),
             if (s.hasError)
@@ -590,6 +604,9 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
   bool aiBusy = false;
   bool aiFilled = false;
 
+  /// AI 정밀 판독 확인 창·보상형 광고를 띄우는 동안 버튼을 막는다.
+  bool _aiPrompting = false;
+
   /// 2~5장 일괄 등록 카드 목록. 비어 있으면 기존 1장 입력 폼을 쓴다.
   final List<BatchReceiptItem> _batch = [];
   bool _batchBusy = false;
@@ -600,20 +617,7 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
 
   bool get _isBatchMode => _batch.isNotEmpty;
   bool get _isCompany => widget.mode == AppMode.company;
-  bool get _anyBusy => busy || aiBusy || _batchBusy || _batchSaving;
-  int get _aiCredits => AiCreditStore.current.credits;
-
-  @override
-  void initState() {
-    super.initState();
-    // 잔여 정밀 판독 횟수를 읽어 버튼 아래 문구에 반영한다.
-    unawaited(_refreshCredits());
-  }
-
-  Future<void> _refreshCredits() async {
-    await AiCreditStore.current.ensureLoaded();
-    if (mounted) setState(() {});
-  }
+  bool get _anyBusy => busy || aiBusy || _batchBusy || _batchSaving || _aiPrompting;
 
   @override
   void dispose() {
@@ -893,50 +897,51 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
     return response.data;
   }
 
-  /// 잔여 정밀 판독 횟수가 모자랄 때 보상형 광고 시청을 안내하고, 끝까지 보면 +5회 충전한다.
-  /// 충전까지 끝나면 true를 돌려준다(광고를 닫거나 불러오지 못하면 false).
-  Future<bool> _requestRewardedCredits({required int needed, required int available}) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('AI 정밀 판독 횟수 충전'),
-        content: Text(
-          'AI 정밀 판독은 사진 1장에 1회가 필요합니다.\n\n'
-          '지금 남은 횟수: $available회\n'
-          '이번에 필요한 횟수: $needed회\n\n'
-          '광고를 끝까지 보면 $aiCreditsPerRewardedAd회가 충전됩니다. 광고를 보고 충전할까요?',
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.of(dialogContext).pop(false), child: const Text('취소')),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('광고 보고 충전하기'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !mounted) return false;
-    final adResult = await AdService.instance.showRewardedAd();
-    if (!mounted) return false;
-    if (adResult == RewardedAdResult.rewarded) {
-      final next = await AiCreditStore.current.chargeFromRewardedAd();
-      if (!mounted) return true;
-      setState(() {});
-      _showSnack(context, 'AI 정밀 판독 $aiCreditsPerRewardedAd회가 충전되었습니다. (남은 횟수 $next회)');
-      return true;
-    }
-    if (adResult == RewardedAdResult.dismissed) {
-      _showSnack(context, '광고를 끝까지 시청해야 $aiCreditsPerRewardedAd회가 충전됩니다.');
-      return false;
-    }
-    _showSnack(
-      context,
-      '광고를 불러오지 못해 지금 충전할 수 없습니다. 잠시 후 다시 시도하거나 무료 빠른 판독을 이용해 주세요.',
-    );
-    return false;
+  /// AI 정밀 판독 확인 창에 보여 줄 내용. 1장이면 간단하게 안내한다.
+  static String aiScanDialogMessage(int count) {
+    if (count <= 1) return '짧은 광고를 끝까지 보면 선택한 1장을 AI가 정밀 판독합니다.';
+    return '짧은 광고를 끝까지 보면 선택한 $count장(최대 $maxBatchReceipts장)을 AI가 정밀 판독합니다.';
   }
 
-  /// AI 정밀 판독 1회를 사용한다. 잔여 횟수가 0이면 광고 시청으로 5회를 충전한 뒤 진행한다.
+  /// AI 정밀 판독 확인 창을 띄우고, 확인하면 보상형 광고를 틀어 준다.
+  /// 광고를 끝까지 시청하면 true를 돌려준다(취소·중간 닫기·불러오기 실패는 false).
+  Future<bool> _confirmAiScanWithAd(int count) async {
+    if (_aiPrompting) return false;
+    setState(() => _aiPrompting = true);
+    try {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('AI 정밀 판독'),
+          content: Text(aiScanDialogMessage(count)),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(dialogContext).pop(false), child: const Text('취소')),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('광고 보고 판독하기'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return false;
+      final adResult = await AdService.instance.showRewardedAd();
+      if (!mounted) return false;
+      if (adResult == RewardedAdResult.rewarded) return true;
+      if (adResult == RewardedAdResult.dismissed) {
+        _showSnack(context, '광고를 끝까지 시청해야 AI 정밀 판독이 진행됩니다.');
+        return false;
+      }
+      _showSnack(
+        context,
+        '광고를 불러오지 못해 지금 AI 정밀 판독을 할 수 없습니다. 잠시 후 다시 시도하거나 무료 빠른 판독을 이용해 주세요.',
+      );
+      return false;
+    } finally {
+      if (mounted) setState(() => _aiPrompting = false);
+    }
+  }
+
+  /// AI 정밀 판독: 확인 창에서 광고를 끝까지 보면 선택한 1장을 바로 Gemini로 판독한다.
   /// 압축한 영수증 사진을 Gemini 정밀 판독 Edge Function으로 보내
   /// 사용 월/일·금액·상호명·지출 종류·직접 분류·사용 용도를 자동으로 채운다.
   Future<void> runAiScan() async {
@@ -946,27 +951,17 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
       return;
     }
     if (_anyBusy) return;
+    final proceed = await _confirmAiScanWithAd(1);
+    if (!proceed || !mounted) return;
     setState(() => aiBusy = true);
     try {
-      final store = AiCreditStore.current;
-      final credits = await store.ensureLoaded();
-      if (credits < 1) {
-        final charged = await _requestRewardedCredits(needed: 1, available: credits);
-        if (!charged || !mounted) return;
-      }
       final result = await ReceiptAiService.analyzeFile(file, invoke: _invokeAnalyzeReceipt);
-      if (!mounted) return;
-      // 판독에 성공한 사진 1장만 횟수를 차감한다.
-      final remaining = await store.spend(1);
       if (!mounted) return;
       setState(() {
         _applyAiResult(result);
         aiFilled = true;
       });
-      _showSnack(
-        context,
-        'AI 정밀 판독 결과를 채웠습니다. (남은 정밀 판독 $remaining회) 저장 전에 내용을 확인해 주세요.',
-      );
+      _showSnack(context, 'AI 정밀 판독 결과를 채웠습니다. 저장 전에 내용을 확인해 주세요.');
     } on ReceiptAiException catch (e) {
       if (mounted) _showSnack(context, e.message);
     } catch (e) {
@@ -1169,19 +1164,13 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
     }
   }
 
-  /// 일괄 AI 정밀 판독: 필요한 장수보다 잔여 횟수가 모자라면 광고로 5회 충전을 안내하고,
-  /// 판독에 성공한 사진 장수만큼만 횟수를 차감한다.
+  /// 일괄 AI 정밀 판독: 확인 창에서 광고를 끝까지 보면 현재 선택된 N장(최대 5장)을 순서대로 Gemini로 판독한다.
   Future<void> _runBatchAiScan() async {
     if (_anyBusy) return;
     final targets = _batchTargets(onlyPending: false);
     if (targets.isEmpty) return;
-    final store = AiCreditStore.current;
-    final credits = await store.ensureLoaded();
-    if (!mounted) return;
-    if (credits < targets.length) {
-      final charged = await _requestRewardedCredits(needed: targets.length, available: credits);
-      if (!charged || !mounted) return;
-    }
+    final proceed = await _confirmAiScanWithAd(targets.length);
+    if (!proceed || !mounted) return;
     setState(() {
       _batchBusy = true;
       _batchKind = _BatchScanKind.ai;
@@ -1203,9 +1192,6 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
         });
         try {
           final result = await ReceiptAiService.analyzeFile(item.file, invoke: _invokeAnalyzeReceipt);
-          if (!mounted) return;
-          // 성공한 사진만 1회씩 차감한다.
-          await store.spend(1);
           if (!mounted) return;
           setState(() {
             item.applyAi(result);
@@ -1234,8 +1220,8 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
       _showSnack(
         context,
         failed == 0
-            ? 'AI 정밀 판독 완료 · 남은 정밀 판독 ${store.credits}회'
-            : 'AI 정밀 판독 $succeeded장 성공 · $failed장 실패(실패한 사진은 횟수를 차감하지 않았습니다). 남은 정밀 판독 ${store.credits}회',
+            ? 'AI 정밀 판독 완료 · $succeeded장을 판독했습니다.'
+            : 'AI 정밀 판독 $succeeded장 성공 · $failed장 실패(실패한 사진은 다시 시도할 수 있습니다).',
       );
     } finally {
       if (mounted) {
@@ -1260,23 +1246,14 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
 
   Future<void> save() async {
     if (busy) return;
-    if (!_isValidDate(usedOn.text.trim())) {
-      _showSnack(context, '사용 날짜를 정확히 입력해 주세요. (예: 2026-12-18)');
+    final usedOnText = usedOn.text.trim();
+    // 사용 월/일과 금액만 필수이고, 사용 용도·사용 장소는 비워 둔 채로 저장해도 된다.
+    final problem = validateExpenseFields(usedOn: usedOnText, amount: amountValue);
+    if (problem != null) {
+      _showSnack(context, problem);
       return;
     }
     final amountToSave = amountValue;
-    if (amountToSave <= 0) {
-      _showSnack(context, '금액을 확인해 주세요.');
-      return;
-    }
-    if (purpose.text.trim().isEmpty) {
-      _showSnack(context, '사용 용도를 입력해 주세요.');
-      return;
-    }
-    if (expenseType == 'company' && place.text.trim().isEmpty) {
-      _showSnack(context, '회사 지출의 사용 장소를 입력해 주세요.');
-      return;
-    }
     setState(() => busy = true);
     try {
       final userId = await _ensureUser();
@@ -1285,7 +1262,7 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
         ReceiptSavePayload(
           userId: userId,
           expenseType: expenseType,
-          usedOn: usedOn.text.trim(),
+          usedOn: usedOnText,
           amount: amountToSave,
           merchantName: merchant.text.trim(),
           category: category,
@@ -1302,7 +1279,8 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
         ),
       );
       if (!mounted) return;
-      _showSnack(context, '영수증과 지출 정보가 저장되었습니다.');
+      final outOfMonthHint = _isOutsideCurrentMonth(usedOnText) ? ' 저장한 날짜가 이번 달이 아니므로 $_outOfMonthSaveHint' : '';
+      _showSnack(context, '영수증과 지출 정보가 저장되었습니다.$outOfMonthHint');
       setState(_resetSingleForm);
       widget.onChanged?.call();
     } on ReceiptSaveException catch (e) {
@@ -1320,7 +1298,7 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
     if (_anyBusy) return;
     final problems = <String>[];
     for (final item in _batch) {
-      final problem = item.validate(isCompany: _isCompany);
+      final problem = item.validate();
       if (problem != null) problems.add('${item.number}번 사진: $problem');
     }
     if (problems.isNotEmpty) {
@@ -1358,9 +1336,11 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
           failedNumbers.add('${item.number}번');
         }
       }
+      final outOfMonth = savedItems.any((item) => _isOutsideCurrentMonth(item.usedOn.text));
+      final outOfMonthHint = outOfMonth ? ' 저장한 날짜가 이번 달이 아닌 내역은 $_outOfMonthSaveHint' : '';
       if (!mounted) return;
       if (failedNumbers.isEmpty) {
-        _showSnack(context, '${savedItems.length}건의 지출 내역을 저장했습니다.');
+        _showSnack(context, '${savedItems.length}건의 지출 내역을 저장했습니다.$outOfMonthHint');
         setState(_clearBatchItems);
         widget.onChanged?.call();
         return;
@@ -1382,7 +1362,7 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
       }
       _showSnack(
         context,
-        '${savedItems.length}건을 저장했습니다. ${failedNumbers.join(', ')} 사진은 저장하지 못했습니다. 내용을 확인하고 다시 저장해 주세요.',
+        '${savedItems.length}건을 저장했습니다. ${failedNumbers.join(', ')} 사진은 저장하지 못했습니다. 내용을 확인하고 다시 저장해 주세요.$outOfMonthHint',
       );
     } catch (e) {
       debugPrint('일괄 저장 오류: $e');
@@ -1464,7 +1444,6 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
       ReceiptScanButtons(
         busy: busy,
         aiBusy: aiBusy,
-        aiCredits: _aiCredits,
         onFastScan: (busy || aiBusy)
             ? null
             : (image == null ? () => _chooseSourceAndScan(ai: false) : _runFastScan),
@@ -1491,9 +1470,9 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
         onChanged: (v) => setState(() => category = v ?? 'other'),
       ),
       if (category == 'other') _field('기타 지출 종류 (직접 입력)', directCategory, hint: '예: 세탁, 약국, 통신비'),
-      _field('사용 용도 (직접 입력)', purpose, hint: '예: 점심 식사, 현장 소모품 구입'),
+      _field('사용 용도 (직접 입력)', purpose, hint: '선택 입력 · 예: 점심 식사, 현장 소모품 구입'),
       if (expenseType == 'company') ...[
-        _field('사용 장소 (직접 입력)', place, hint: '예: OO공장 전기실 / OO거래처'),
+        _field('사용 장소 (직접 입력)', place, hint: '선택 입력 · 예: OO공장 전기실 / OO거래처'),
         _field('비고 (직접 입력)', memo, hint: '선택 입력'),
       ],
       const SizedBox(height: 16),
@@ -1536,7 +1515,6 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
       ReceiptScanButtons(
         busy: _batchBusy && _batchKind == _BatchScanKind.fast,
         aiBusy: _batchBusy && _batchKind == _BatchScanKind.ai,
-        aiCredits: _aiCredits,
         onFastScan: _anyBusy ? null : () => _runBatchFastScan(),
         onAiScan: _anyBusy ? null : _runBatchAiScan,
       ),
@@ -1564,7 +1542,7 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
       ),
       const SizedBox(height: 8),
       const Text(
-        '빠른 판독은 무료이고, AI 정밀 판독은 판독에 성공한 사진 장수만큼 횟수가 차감됩니다.',
+        '빠른 판독은 무료이고, AI 정밀 판독은 짧은 광고를 끝까지 본 뒤 선택한 사진 전체(최대 5장)를 정밀 판독합니다.',
         style: TextStyle(fontSize: 12, color: Colors.grey),
       ),
     ],
@@ -1671,9 +1649,9 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
             ),
             if (item.category == 'other')
               _batchField('기타 지출 종류 (직접 입력)', item.directCategory, hint: '예: 세탁, 약국, 통신비'),
-            _batchField('사용 용도', item.purpose, hint: '예: 점심 식사, 현장 소모품 구입'),
+            _batchField('사용 용도', item.purpose, hint: '선택 입력 · 예: 점심 식사, 현장 소모품 구입'),
             if (_isCompany) ...[
-              _batchField('사용 장소', item.place, hint: '예: OO공장 전기실 / OO거래처'),
+              _batchField('사용 장소', item.place, hint: '선택 입력 · 예: OO공장 전기실 / OO거래처'),
               _batchField('비고', item.memo, hint: '선택 입력'),
             ],
           ],
@@ -1704,7 +1682,7 @@ class _ReceiptEntryPageState extends State<ReceiptEntryPage> {
 
 /// 영수증 사진 미리보기 아래(사진이 없으면 촬영/불러오기 버튼 바로 아래)에 나란히 표시되는 두 판독 버튼.
 /// 1) 빠른 판독 — 온디바이스 ML Kit 재판독 (무료 기본 스캐너)
-/// 2) AI 정밀 판독 — 잔여 횟수(광고 시청 1회 = 5회 충전)를 쓰는 Gemini 정밀 판독
+/// 2) AI 정밀 판독 — 짧은 광고를 끝까지 보면 선택한 1~5장을 Gemini로 정밀 판독
 class ReceiptScanButtons extends StatelessWidget {
   const ReceiptScanButtons({
     super.key,
@@ -1712,16 +1690,12 @@ class ReceiptScanButtons extends StatelessWidget {
     required this.onAiScan,
     this.busy = false,
     this.aiBusy = false,
-    this.aiCredits = 0,
   });
 
   final VoidCallback? onFastScan;
   final VoidCallback? onAiScan;
   final bool busy;
   final bool aiBusy;
-
-  /// 현재 남은 AI 정밀 판독 횟수. 버튼 아래 보조 문구에 반영된다.
-  final int aiCredits;
 
   @override
   Widget build(BuildContext context) {
@@ -1771,10 +1745,10 @@ class ReceiptScanButtons extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 4),
-              Text(
-                aiCredits > 0 ? '남은 정밀 판독 $aiCredits회' : '광고 보고 $aiCreditsPerRewardedAd회 충전',
+              const Text(
+                '광고 보고 최대 5장 판독',
                 textAlign: TextAlign.center,
-                style: const TextStyle(fontSize: 11, color: Colors.grey),
+                style: TextStyle(fontSize: 11, color: Colors.grey),
               ),
             ],
           ),
@@ -1837,12 +1811,36 @@ class FullScreenImageViewer extends StatelessWidget {
   }
 }
 
-enum _ExpensePeriod { thisMonth, lastMonth, custom }
+/// 지출 목록 항목 오른쪽의 금액과 수정 진입 아이콘.
+/// 항목(또는 아이콘)을 누르면 상세 화면에서 수정·삭제·영수증 사진 전체 보기를 할 수 있다.
+class ExpenseTrailing extends StatelessWidget {
+  const ExpenseTrailing({super.key, required this.amount});
+  final int amount;
+
+  @override
+  Widget build(BuildContext context) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Text('₩${money.format(amount)}'),
+      const SizedBox(width: 6),
+      Tooltip(
+        message: '눌러서 수정·삭제',
+        child: Icon(Icons.edit_outlined, size: 18, color: Theme.of(context).colorScheme.primary),
+      ),
+    ],
+  );
+}
+
+enum _ExpensePeriod { thisMonth, lastMonth, all, custom }
 
 class ExpensesPage extends StatefulWidget {
-  const ExpensesPage({super.key, required this.mode, this.onChanged});
+  const ExpensesPage({super.key, required this.mode, this.onChanged, this.refreshTick = 0});
   final AppMode mode;
   final VoidCallback? onChanged;
+
+  /// 부모(홈)가 저장·수정·삭제를 알리면 값이 올라가고, 목록만 다시 불러온다.
+  /// 선택한 기간 필터(전체 등)는 그대로 유지된다.
+  final int refreshTick;
   @override
   State<ExpensesPage> createState() => _ExpensesPageState();
 }
@@ -1861,18 +1859,29 @@ class _ExpensesPageState extends State<ExpensesPage> {
     _future = _load();
   }
 
+  @override
+  void didUpdateWidget(covariant ExpensesPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.refreshTick != widget.refreshTick) {
+      _future = _load();
+    }
+  }
+
   DateTime get _today {
     final now = DateTime.now();
     return DateTime(now.year, now.month, now.day);
   }
 
-  (DateTime, DateTime) get _range {
+  /// 전체 보기일 때는 null(기간 제한 없음).
+  (DateTime, DateTime)? get _range {
     final now = DateTime.now();
     switch (period) {
       case _ExpensePeriod.thisMonth:
         return (DateTime(now.year, now.month, 1), DateTime(now.year, now.month + 1, 0));
       case _ExpensePeriod.lastMonth:
         return (DateTime(now.year, now.month - 1, 1), DateTime(now.year, now.month, 0));
+      case _ExpensePeriod.all:
+        return null;
       case _ExpensePeriod.custom:
         final start = customStart ?? DateTime(now.year, now.month, 1);
         final end = customEnd ?? _today;
@@ -1882,14 +1891,19 @@ class _ExpensesPageState extends State<ExpensesPage> {
 
   String _dateText(DateTime date) => DateFormat('yyyy-MM-dd').format(date);
 
+  String get _periodText {
+    final range = _range;
+    if (range == null) return '전체';
+    return '${_dateText(range.$1)} ~ ${_dateText(range.$2)}';
+  }
+
   Future<List<Map<String, dynamic>>> _load() async {
-    final (start, end) = _range;
-    final rows = await db
-        .from('expenses')
-        .select()
-        .eq('expense_type', widget.mode.expenseType)
-        .gte('used_on', _dateText(start))
-        .lte('used_on', _dateText(end))
+    var query = db.from('expenses').select().eq('expense_type', widget.mode.expenseType);
+    final range = _range;
+    if (range != null) {
+      query = query.gte('used_on', _dateText(range.$1)).lte('used_on', _dateText(range.$2));
+    }
+    final rows = await query
         .order('used_on', ascending: !newestFirst)
         .order('created_at', ascending: !newestFirst);
     return List<Map<String, dynamic>>.from(rows as List);
@@ -1969,8 +1983,11 @@ class _ExpensesPageState extends State<ExpensesPage> {
       }
       final bytes = buildExpensesWorkbook(rows);
       final dir = await getTemporaryDirectory();
-      final (start, end) = _range;
-      final file = File('${dir.path}/지출내역_${_dateText(start)}_${_dateText(end)}.xlsx');
+      final range = _range;
+      final name = range == null
+          ? '지출내역_전체.xlsx'
+          : '지출내역_${_dateText(range.$1)}_${_dateText(range.$2)}.xlsx';
+      final file = File('${dir.path}/$name');
       await file.writeAsBytes(bytes, flush: true);
       await SharePlus.instance.share(
         ShareParams(
@@ -1992,7 +2009,6 @@ class _ExpensesPageState extends State<ExpensesPage> {
 
   @override
   Widget build(BuildContext context) {
-    final (start, end) = _range;
     return Column(
       children: [
         Padding(
@@ -2001,10 +2017,12 @@ class _ExpensesPageState extends State<ExpensesPage> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               SegmentedButton<_ExpensePeriod>(
+                showSelectedIcon: false,
                 segments: const [
-                  ButtonSegment(value: _ExpensePeriod.thisMonth, label: Text('이번 달')),
-                  ButtonSegment(value: _ExpensePeriod.lastMonth, label: Text('지난달')),
-                  ButtonSegment(value: _ExpensePeriod.custom, label: Text('직접 선택')),
+                  ButtonSegment(value: _ExpensePeriod.thisMonth, label: Text('이번 달', maxLines: 1, overflow: TextOverflow.ellipsis)),
+                  ButtonSegment(value: _ExpensePeriod.lastMonth, label: Text('지난달', maxLines: 1, overflow: TextOverflow.ellipsis)),
+                  ButtonSegment(value: _ExpensePeriod.all, label: Text('전체', maxLines: 1, overflow: TextOverflow.ellipsis)),
+                  ButtonSegment(value: _ExpensePeriod.custom, label: Text('직접 선택', maxLines: 1, overflow: TextOverflow.ellipsis)),
                 ],
                 selected: {period},
                 onSelectionChanged: (v) => _selectPeriod(v.first),
@@ -2012,7 +2030,7 @@ class _ExpensesPageState extends State<ExpensesPage> {
               const SizedBox(height: 8),
               Row(
                 children: [
-                  Expanded(child: Text('${widget.mode.label} · 조회 기간: ${_dateText(start)} ~ ${_dateText(end)}')),
+                  Expanded(child: Text('${widget.mode.label} · 조회 기간: $_periodText')),
                   TextButton.icon(
                     onPressed: _reload,
                     icon: const Icon(Icons.refresh, size: 18),
@@ -2031,7 +2049,11 @@ class _ExpensesPageState extends State<ExpensesPage> {
                         });
                       },
                       icon: Icon(newestFirst ? Icons.arrow_downward : Icons.arrow_upward, size: 18),
-                      label: Text(newestFirst ? '정렬: 최신순' : '정렬: 오래된순'),
+                      label: Text(
+                        newestFirst ? '정렬: 최신순' : '정렬: 오래된순',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -2039,7 +2061,11 @@ class _ExpensesPageState extends State<ExpensesPage> {
                     child: FilledButton.icon(
                       onPressed: exporting ? null : _exportExcel,
                       icon: const Icon(Icons.table_view, size: 18),
-                      label: Text(exporting ? '엑셀 만드는 중...' : '엑셀(.xlsx) 내보내기'),
+                      label: Text(
+                        exporting ? '저장 중...' : '엑셀 저장',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                   ),
                 ],
@@ -2074,10 +2100,10 @@ class _ExpensesPageState extends State<ExpensesPage> {
                         leading: Icon(r['expense_type'] == 'company' ? Icons.business : Icons.person),
                         title: Text(purposeDisplayText(r['purpose']?.toString())),
                         subtitle: Text(
-                          '${r['used_on']} · ${r['merchant_name'] ?? ''} · ${categoryDisplayLabel(r['category']?.toString(), r['purpose']?.toString())}${r['place'] == null ? '' : '\n사용 장소: ${r['place']}'}',
+                          '${r['used_on']} · ${r['merchant_name'] ?? ''} · ${categoryDisplayLabel(r['category']?.toString(), r['purpose']?.toString())}${(r['place']?.toString() ?? '').isEmpty ? '' : '\n사용 장소: ${r['place']}'}',
                         ),
-                        isThreeLine: r['place'] != null,
-                        trailing: Text('₩${money.format((r['amount'] as num?)?.toInt() ?? 0)}'),
+                        isThreeLine: (r['place']?.toString() ?? '').isNotEmpty,
+                        trailing: ExpenseTrailing(amount: (r['amount'] as num?)?.toInt() ?? 0),
                       ),
                     ),
                     Padding(
@@ -2102,6 +2128,11 @@ class _ExpensesPageState extends State<ExpensesPage> {
 /// 지출 내역 하나의 상세 화면. 영수증 사진 미리보기와 수정·삭제를 제공한다.
 class ExpenseDetailPage extends StatefulWidget {
   const ExpenseDetailPage({super.key, required this.expense, required this.mode});
+
+  /// 위젯 테스트에서 실제 서버 없이 수정 저장 호출을 확인할 때 사용한다.
+  @visibleForTesting
+  static Future<void> Function(String id, Map<String, dynamic> values)? updateOverride;
+
   final Map<String, dynamic> expense;
   final AppMode mode;
 
@@ -2194,40 +2225,35 @@ class _ExpenseDetailPageState extends State<ExpenseDetailPage> {
 
   Future<void> _save() async {
     final usedOnText = usedOn.text.trim();
-    if (!_isValidDate(usedOnText)) {
-      _showSnack(context, '사용 날짜를 정확히 입력해 주세요. (예: 2026-12-18)');
+    // 사용 월/일과 금액만 필수이고, 사용 용도·사용 장소는 비워 둔 채로 수정 저장해도 된다.
+    final problem = validateExpenseFields(usedOn: usedOnText, amount: amountValue);
+    if (problem != null) {
+      _showSnack(context, problem);
       return;
     }
     final amountToSave = amountValue;
-    if (amountToSave <= 0) {
-      _showSnack(context, '금액을 확인해 주세요.');
-      return;
-    }
-    if (purpose.text.trim().isEmpty) {
-      _showSnack(context, '사용 용도를 입력해 주세요.');
-      return;
-    }
-    if (isCompany && place.text.trim().isEmpty) {
-      _showSnack(context, '회사 지출의 사용 장소를 입력해 주세요.');
-      return;
-    }
     final directCategoryText = category == 'other' ? directCategory.text.trim() : '';
     final storedPurpose = buildStoredPurpose(purpose.text.trim(), directCategory: directCategoryText);
+    final placeText = place.text.trim();
+    final memoText = memo.text.trim();
+    final values = {
+      'used_on': usedOnText,
+      'amount': amountToSave,
+      'merchant_name': merchant.text.trim(),
+      'category': category,
+      'purpose': storedPurpose,
+      'place': isCompany && placeText.isNotEmpty ? placeText : null,
+      'memo': isCompany && memoText.isNotEmpty ? memoText : null,
+      'updated_at': DateTime.now().toUtc().toIso8601String(),
+    };
     setState(() => busy = true);
     try {
-      await db
-          .from('expenses')
-          .update({
-            'used_on': usedOnText,
-            'amount': amountToSave,
-            'merchant_name': merchant.text.trim(),
-            'category': category,
-            'purpose': storedPurpose,
-            'place': isCompany ? place.text.trim() : null,
-            'memo': isCompany ? memo.text.trim() : null,
-            'updated_at': DateTime.now().toUtc().toIso8601String(),
-          })
-          .eq('id', widget.expense['id']);
+      final override = ExpenseDetailPage.updateOverride;
+      if (override != null) {
+        await override(widget.expense['id'].toString(), values);
+      } else {
+        await db.from('expenses').update(values).eq('id', widget.expense['id']);
+      }
       if (!mounted) return;
       _showSnack(context, '지출 내역을 수정했습니다.');
       Navigator.of(context).pop(true);
@@ -2402,9 +2428,9 @@ class _ExpenseDetailPageState extends State<ExpenseDetailPage> {
             onChanged: busy ? null : (v) => setState(() => category = v ?? 'other'),
           ),
           if (category == 'other') _field('기타 지출 종류 (직접 입력)', directCategory, hint: '예: 세탁, 약국, 통신비'),
-          _field('사용 용도', purpose, hint: '예: 점심 식사, 현장 소모품 구입'),
+          _field('사용 용도', purpose, hint: '선택 입력 · 예: 점심 식사, 현장 소모품 구입'),
           if (isCompany) ...[
-            _field('사용 장소', place, hint: '예: OO공장 전기실 / OO거래처'),
+            _field('사용 장소', place, hint: '선택 입력 · 예: OO공장 전기실 / OO거래처'),
             _field('비고', memo, hint: '선택 입력'),
           ],
           const SizedBox(height: 20),

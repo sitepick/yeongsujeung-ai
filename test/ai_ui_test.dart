@@ -4,7 +4,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:receipt_ai/ad_service.dart';
-import 'package:receipt_ai/ai_credit_store.dart';
 import 'package:receipt_ai/main.dart';
 import 'package:receipt_ai/receipt_ai.dart';
 import 'package:receipt_ai/receipt_ai_service.dart';
@@ -31,6 +30,7 @@ int _recognizeCalls = 0;
 
 Future<void> _openEntry(
   WidgetTester tester, {
+  AppMode mode = AppMode.personal,
   Future<XFile?> Function(ImageSource source)? pickImageOverride,
   Future<List<XFile>> Function()? pickImagesOverride,
 }) async {
@@ -43,7 +43,7 @@ Future<void> _openEntry(
     MaterialApp(
       home: Scaffold(
         body: ReceiptEntryPage(
-          mode: AppMode.personal,
+          mode: mode,
           // 테스트에서는 카메라/갤러리 플러그인 대신 가짜 사진 경로를 돌려준다.
           pickImageOverride: pickImageOverride ?? (_) async => XFile('/tmp/receipt-ai-test-receipt.jpg'),
           pickImagesOverride: pickImagesOverride,
@@ -54,26 +54,20 @@ Future<void> _openEntry(
   await tester.pumpAndSettle();
 }
 
-Future<void> _openEntryWithPhoto(WidgetTester tester) async {
-  await _openEntry(tester);
+Future<void> _openEntryWithPhoto(WidgetTester tester, {AppMode mode = AppMode.personal}) async {
+  await _openEntry(tester, mode: mode);
   await tester.tap(find.widgetWithText(OutlinedButton, '사진 불러오기'));
   await tester.pumpAndSettle();
 }
 
-/// 충전 안내 창처럼 화면이 사용자 입력을 기다리는 동안에는 진행 표시(무한 애니메이션)가 계속 돌아
-/// pumpAndSettle이 끝나지 않으므로, 정해진 만큼만 프레임을 진행시킨다.
-Future<void> _pumpDialog(WidgetTester tester) async {
-  await tester.pump();
-  await tester.pump(const Duration(milliseconds: 400));
-}
+/// AI 정밀 판독 확인 창(AlertDialog) 안의 제목·내용을 찾는다.
+Finder _inDialog(Finder matching) => find.descendant(of: find.byType(AlertDialog), matching: matching);
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUp(() {
     _recognizeCalls = 0;
-    // 잔여 정밀 판독 횟수는 테스트마다 0에서 시작한다(인메모리 저장소).
-    AiCreditStore.installForTesting(AiCreditStore(storage: InMemoryAiCreditStorage()));
     ReceiptSaveService.userIdOverride = 'test-user-id';
     // 테스트 환경에는 ML Kit 플러그인이 없으므로 가짜 OCR 응답을 돌려줘
     // 무료 빠른 판독이 실제 기기처럼 완료되도록 한다.
@@ -102,7 +96,6 @@ void main() {
     ReceiptAiService.invokeOverride = null;
     ReceiptSaveService.saveOverride = null;
     ReceiptSaveService.userIdOverride = null;
-    AiCreditStore.installForTesting(null);
   });
 
   group('ReceiptScanButtons', () {
@@ -122,8 +115,10 @@ void main() {
       expect(find.text('빠른 판독'), findsOneWidget);
       expect(find.text('AI 정밀 판독'), findsOneWidget);
       expect(find.text('무료 기본 스캐너'), findsOneWidget);
-      // 잔여 횟수가 0이면 광고로 5회 충전을 안내한다.
-      expect(find.text('광고 보고 5회 충전'), findsOneWidget);
+      // 5회 충전·남은 횟수 개념 없이 광고 1회로 최대 5장을 판독한다고 안내한다.
+      expect(find.text('광고 보고 최대 5장 판독'), findsOneWidget);
+      expect(find.textContaining('남은 정밀 판독'), findsNothing);
+      expect(find.textContaining('5회 충전'), findsNothing);
       // 이모지는 텍스트에서 빠지고 아이콘만 남는다.
       expect(find.textContaining('⚡'), findsNothing);
       expect(find.textContaining('✨'), findsNothing);
@@ -138,18 +133,6 @@ void main() {
       expect(fast, 1);
       expect(ai, 1);
     });
-
-    testWidgets('잔여 정밀 판독 횟수가 있으면 버튼 아래에 남은 횟수를 보여 준다', (tester) async {
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: ReceiptScanButtons(onFastScan: () {}, onAiScan: () {}, aiCredits: 3),
-          ),
-        ),
-      );
-      expect(find.text('남은 정밀 판독 3회'), findsOneWidget);
-      expect(find.text('광고 보고 5회 충전'), findsNothing);
-    });
   });
 
   group('등록 화면 판독 버튼', () {
@@ -160,64 +143,53 @@ void main() {
       expect(find.text('9,000'), findsOneWidget);
       expect(find.text('빠른 판독'), findsOneWidget);
       expect(find.text('AI 정밀 판독'), findsOneWidget);
-      expect(find.text('광고 보고 5회 충전'), findsOneWidget);
+      expect(find.text('광고 보고 최대 5장 판독'), findsOneWidget);
     });
 
-    testWidgets('AI 정밀 판독: 잔여 횟수가 없으면 광고 시청을 안내하고, 완주하면 5회 충전 후 판독한다', (tester) async {
+    testWidgets('AI 정밀 판독: 확인 창에서 광고를 끝까지 보면 선택한 1장을 바로 판독한다', (tester) async {
       await _openEntryWithPhoto(tester);
 
       var adCalls = 0;
+      var analyzed = 0;
       AdService.showRewardedAdOverride = () async {
         adCalls++;
         return RewardedAdResult.rewarded;
       };
-      ReceiptAiService.analyzeOverride = () async => _aiResult();
+      ReceiptAiService.analyzeOverride = () async {
+        analyzed++;
+        return _aiResult();
+      };
 
       await tester.tap(find.text('AI 정밀 판독'));
-      await _pumpDialog(tester);
+      await tester.pumpAndSettle();
 
-      // 잔여 0회에서는 바로 광고를 틀지 않고 충전 안내 창을 먼저 보여 준다.
-      expect(find.text('AI 정밀 판독 횟수 충전'), findsOneWidget);
+      // 버튼을 누르면 광고가 아니라 확인 창을 먼저 보여 준다.
+      expect(_inDialog(find.text('AI 정밀 판독')), findsOneWidget);
+      expect(_inDialog(find.text('짧은 광고를 끝까지 보면 선택한 1장을 AI가 정밀 판독합니다.')), findsOneWidget);
+      expect(_inDialog(find.widgetWithText(TextButton, '취소')), findsOneWidget);
+      expect(_inDialog(find.widgetWithText(FilledButton, '광고 보고 판독하기')), findsOneWidget);
       expect(adCalls, 0);
+      expect(analyzed, 0);
 
-      await tester.tap(find.text('광고 보고 충전하기'));
+      await tester.tap(find.text('광고 보고 판독하기'));
       await tester.pumpAndSettle();
 
       expect(adCalls, 1);
-      expect(AiCreditStore.current.credits, 4);
+      expect(analyzed, 1);
       expect(find.text('2026-12-18'), findsOneWidget);
       expect(find.text('18,000'), findsOneWidget);
       expect(find.text('알콩달콩순두부'), findsOneWidget);
       expect(find.text('식대'), findsOneWidget);
       expect(find.text('점심 식사 (순두부)'), findsOneWidget);
       expect(find.textContaining('AI 정밀 판독 결과를 채웠습니다.'), findsOneWidget);
-      expect(find.text('남은 정밀 판독 4회'), findsOneWidget);
-    });
-
-    testWidgets('AI 정밀 판독: 이미 남은 횟수가 있으면 광고 없이 바로 판독하고 1회만 차감한다', (tester) async {
-      await _openEntryWithPhoto(tester);
-      await AiCreditStore.current.add(5);
-      var adCalls = 0;
-      AdService.showRewardedAdOverride = () async {
-        adCalls++;
-        return RewardedAdResult.rewarded;
-      };
-      ReceiptAiService.analyzeOverride = () async => _aiResult();
-
-      await tester.tap(find.text('AI 정밀 판독'));
-      await tester.pumpAndSettle();
-
-      expect(find.text('AI 정밀 판독 횟수 충전'), findsNothing);
-      expect(adCalls, 0);
-      expect(AiCreditStore.current.credits, 4);
-      expect(find.text('18,000'), findsOneWidget);
-      expect(find.text('남은 정밀 판독 4회'), findsOneWidget);
+      // 충전·차감·남은 횟수 문구는 더 이상 없다.
+      expect(find.textContaining('남은 정밀 판독'), findsNothing);
+      expect(find.textContaining('남은 횟수'), findsNothing);
     });
 
     testWidgets('AI 정밀 판독: 기타 분류면 직접 분류 칸도 채워진다', (tester) async {
       await _openEntryWithPhoto(tester);
-      await AiCreditStore.current.add(5);
-
+      AdService.showRewardedAdOverride = () async => RewardedAdResult.rewarded;
       ReceiptAiService.analyzeOverride = () async => _aiResult(
         amount: 8000,
         merchantName: 'OO약국',
@@ -228,6 +200,8 @@ void main() {
 
       await tester.tap(find.text('AI 정밀 판독'));
       await tester.pumpAndSettle();
+      await tester.tap(find.text('광고 보고 판독하기'));
+      await tester.pumpAndSettle();
 
       expect(find.text('8,000'), findsOneWidget);
       expect(find.text('OO약국'), findsOneWidget);
@@ -237,57 +211,67 @@ void main() {
       expect(find.text('감기약'), findsOneWidget);
     });
 
-    testWidgets('광고를 끝까지 보지 않으면 횟수를 충전하지 않고 칸도 채우지 않는다', (tester) async {
+    testWidgets('광고를 끝까지 보지 않으면 판독하지 않고 안내한다', (tester) async {
       await _openEntryWithPhoto(tester);
 
+      var analyzed = 0;
       AdService.showRewardedAdOverride = () async => RewardedAdResult.dismissed;
-      ReceiptAiService.analyzeOverride = () async => _aiResult();
+      ReceiptAiService.analyzeOverride = () async {
+        analyzed++;
+        return _aiResult();
+      };
 
       await tester.tap(find.text('AI 정밀 판독'));
-      await _pumpDialog(tester);
-      await tester.tap(find.text('광고 보고 충전하기'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('광고 보고 판독하기'));
       await tester.pumpAndSettle();
 
-      expect(find.text('광고를 끝까지 시청해야 5회가 충전됩니다.'), findsOneWidget);
-      expect(AiCreditStore.current.credits, 0);
+      expect(analyzed, 0);
+      expect(find.text('광고를 끝까지 시청해야 AI 정밀 판독이 진행됩니다.'), findsOneWidget);
       expect(find.text('18,000'), findsNothing);
       expect(find.text('알콩달콩순두부'), findsNothing);
       // 무료 빠른 판독으로 채워진 값은 그대로 남는다.
       expect(find.text('9,000'), findsOneWidget);
     });
 
-    testWidgets('충전 안내에서 취소하면 광고도 판독도 하지 않는다', (tester) async {
+    testWidgets('확인 창에서 취소하면 광고도 판독도 하지 않는다', (tester) async {
       await _openEntryWithPhoto(tester);
 
       var adCalls = 0;
+      var analyzed = 0;
       AdService.showRewardedAdOverride = () async {
         adCalls++;
         return RewardedAdResult.rewarded;
       };
-      ReceiptAiService.analyzeOverride = () async => _aiResult();
+      ReceiptAiService.analyzeOverride = () async {
+        analyzed++;
+        return _aiResult();
+      };
 
       await tester.tap(find.text('AI 정밀 판독'));
-      await _pumpDialog(tester);
-      await tester.tap(find.text('취소'));
+      await tester.pumpAndSettle();
+      await tester.tap(_inDialog(find.text('취소')));
       await tester.pumpAndSettle();
 
       expect(adCalls, 0);
+      expect(analyzed, 0);
+      expect(find.byType(AlertDialog), findsNothing);
       expect(find.text('18,000'), findsNothing);
       expect(find.text('9,000'), findsOneWidget);
     });
 
-    testWidgets('광고를 불러오지 못하면 멈추지 않고 무료 판독을 안내한다', (tester) async {
+    testWidgets('광고를 불러오지 못하면 멈추지 않고 무료 빠른 판독을 안내한다', (tester) async {
       await _openEntryWithPhoto(tester);
 
       AdService.showRewardedAdOverride = () async => RewardedAdResult.unavailable;
 
       await tester.tap(find.text('AI 정밀 판독'));
-      await _pumpDialog(tester);
-      await tester.tap(find.text('광고 보고 충전하기'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('광고 보고 판독하기'));
       await tester.pumpAndSettle();
 
       expect(
-        find.text('광고를 불러오지 못해 지금 충전할 수 없습니다. 잠시 후 다시 시도하거나 무료 빠른 판독을 이용해 주세요.'),
+        find.text('광고를 불러오지 못해 지금 AI 정밀 판독을 할 수 없습니다. 잠시 후 다시 시도하거나 무료 빠른 판독을 이용해 주세요.'),
         findsOneWidget,
       );
       // 실패 후에도 버튼은 다시 누를 수 있는 상태로 돌아온다.
@@ -297,22 +281,22 @@ void main() {
       expect(button.onPressed, isNotNull);
     });
 
-    testWidgets('AI 서버 오류는 한국어 안내로 보여 주고 횟수를 차감하지 않는다', (tester) async {
+    testWidgets('AI 서버 오류는 한국어 안내로 보여 주고 다시 시도할 수 있다', (tester) async {
       await _openEntryWithPhoto(tester);
-      await AiCreditStore.current.add(3);
+      AdService.showRewardedAdOverride = () async => RewardedAdResult.rewarded;
 
       ReceiptAiService.analyzeOverride = () async =>
           throw const ReceiptAiException('AI 정밀 판독 서버에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.');
 
       await tester.tap(find.text('AI 정밀 판독'));
       await tester.pumpAndSettle();
+      await tester.tap(find.text('광고 보고 판독하기'));
+      await tester.pumpAndSettle();
 
       expect(
         find.text('AI 정밀 판독 서버에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.'),
         findsOneWidget,
       );
-      // 실패한 사진은 횟수를 차감하지 않는다.
-      expect(AiCreditStore.current.credits, 3);
       final button = tester.widget<FilledButton>(
         find.ancestor(of: find.text('AI 정밀 판독'), matching: find.byType(FilledButton)),
       );
@@ -407,9 +391,65 @@ void main() {
       expect(payload.ocrStatus, 'local_ocr');
       expect(payload.categorySource, 'ocr_rule_suggestion');
       expect(payload.image, isNotNull);
+      // 이번 달(테스트 실행일 기준 2026-12) 날짜라 안내 문구 없이 기본 저장 문구만 보여 준다.
       expect(find.text('영수증과 지출 정보가 저장되었습니다.'), findsOneWidget);
       // 저장 뒤에는 입력값이 비워진다.
       expect(find.text('9,000'), findsNothing);
+    });
+
+    testWidgets('사용 용도를 비워도 저장할 수 있고 빈 용도는 빈 문자열로 넘긴다', (tester) async {
+      await _openEntryWithPhoto(tester);
+
+      final saved = <ReceiptSavePayload>[];
+      ReceiptSaveService.saveOverride = (payload) async => saved.add(payload);
+
+      await tester.ensureVisible(find.text('확인하고 클라우드 저장'));
+      await tester.tap(find.text('확인하고 클라우드 저장'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('사용 용도를 입력해 주세요.'), findsNothing);
+      expect(saved.length, 1);
+      expect(saved.single.purpose, '');
+      expect(saved.single.place, '');
+      expect(find.text('영수증과 지출 정보가 저장되었습니다.'), findsOneWidget);
+    });
+
+    testWidgets('회사 모드에서 사용 장소를 비워도 저장된다', (tester) async {
+      await _openEntry(tester, mode: AppMode.company);
+      await tester.enterText(find.widgetWithText(TextFormField, '사용 월 / 일 (AI 판독 · 수정 가능)'), '2026-12-18');
+      await tester.enterText(find.widgetWithText(TextFormField, '금액 (AI 판독 · 수정 가능)'), '12000');
+
+      final saved = <ReceiptSavePayload>[];
+      ReceiptSaveService.saveOverride = (payload) async => saved.add(payload);
+
+      await tester.ensureVisible(find.text('확인하고 클라우드 저장'));
+      await tester.tap(find.text('확인하고 클라우드 저장'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('사용 장소를 입력해 주세요.'), findsNothing);
+      expect(saved.length, 1);
+      expect(saved.single.expenseType, 'company');
+      expect(saved.single.place, '');
+      expect(saved.single.purpose, '');
+    });
+
+    testWidgets('이번 달이 아닌 날짜로 저장하면 내역 탭 전체/해당 월에서 확인하라고 안내한다', (tester) async {
+      await _openEntryWithPhoto(tester);
+      await tester.enterText(
+        find.widgetWithText(TextFormField, '사용 월 / 일 (AI 판독 · 수정 가능)'),
+        '2024-01-07',
+      );
+
+      ReceiptSaveService.saveOverride = (_) async {};
+
+      await tester.ensureVisible(find.text('확인하고 클라우드 저장'));
+      await tester.tap(find.text('확인하고 클라우드 저장'));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.textContaining("내역 탭 → '전체' 또는 해당 월에서 확인할 수 있습니다."),
+        findsOneWidget,
+      );
     });
   });
 
@@ -421,7 +461,7 @@ void main() {
       expect(find.text('빠른 판독'), findsOneWidget);
       expect(find.text('AI 정밀 판독'), findsOneWidget);
       expect(find.text('무료 기본 스캐너'), findsOneWidget);
-      expect(find.text('광고 보고 5회 충전'), findsOneWidget);
+      expect(find.text('광고 보고 최대 5장 판독'), findsOneWidget);
       // 미리보기 사진이 없으니 촬영/불러오기 버튼 바로 아래에 놓인다.
       expect(
         tester.getTopLeft(find.text('빠른 판독')).dy,
@@ -473,13 +513,17 @@ void main() {
       expect(find.text('빠른판독매장'), findsOneWidget);
     });
 
-    testWidgets('사진 없이 AI 정밀 판독을 누르면 선택 시트가 뜨고, 사진을 가져온 뒤 광고 충전 후 AI 판독을 실행한다', (tester) async {
+    testWidgets('사진 없이 AI 정밀 판독을 누르면 선택 시트가 뜨고, 사진을 가져온 뒤 확인 창에서 광고를 보면 AI 판독을 실행한다', (tester) async {
       final sources = <ImageSource>[];
       await _openEntry(tester, pickImageOverride: (source) async {
         sources.add(source);
         return XFile('/tmp/receipt-ai-test-receipt.jpg');
       });
-      AdService.showRewardedAdOverride = () async => RewardedAdResult.rewarded;
+      var adCalls = 0;
+      AdService.showRewardedAdOverride = () async {
+        adCalls++;
+        return RewardedAdResult.rewarded;
+      };
       ReceiptAiService.analyzeOverride = () async => _aiResult();
       expect(_recognizeCalls, 0);
 
@@ -488,18 +532,19 @@ void main() {
 
       expect(find.text('영수증 사진 가져오기'), findsOneWidget);
       await tester.tap(find.widgetWithText(ListTile, '사진 불러오기'));
-      await _pumpDialog(tester);
-      await tester.pump(const Duration(milliseconds: 400));
-
-      expect(sources, [ImageSource.gallery]);
-      // 사진이 없을 때 AI 정밀 판독은 무료 빠른 판독을 거치지 않고 바로 실행된다.
-      expect(_recognizeCalls, 0);
-      expect(find.text('영수증 사진 가져오기'), findsNothing);
-      // 잔여 0회에서는 충전 안내 후 광고를 본다.
-      expect(find.text('AI 정밀 판독 횟수 충전'), findsOneWidget);
-      await tester.tap(find.text('광고 보고 충전하기'));
       await tester.pumpAndSettle();
 
+      expect(sources, [ImageSource.gallery]);
+      // 사진이 없을 때 AI 정밀 판독은 무료 빠른 판독을 거치지 않고 바로 확인 창을 띄운다.
+      expect(_recognizeCalls, 0);
+      expect(find.text('영수증 사진 가져오기'), findsNothing);
+      expect(_inDialog(find.text('짧은 광고를 끝까지 보면 선택한 1장을 AI가 정밀 판독합니다.')), findsOneWidget);
+      expect(adCalls, 0);
+
+      await tester.tap(find.text('광고 보고 판독하기'));
+      await tester.pumpAndSettle();
+
+      expect(adCalls, 1);
       expect(find.text('2026-12-18'), findsOneWidget);
       expect(find.text('18,000'), findsOneWidget);
       expect(find.text('알콩달콩순두부'), findsOneWidget);
