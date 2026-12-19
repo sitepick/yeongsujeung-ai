@@ -193,6 +193,9 @@ class AppStrings {
     'modeSelectScreen': '모드 선택 화면',
     'logout': '로그아웃',
     'logoutFailed': '로그아웃에 실패했습니다. 잠시 후 다시 시도해 주세요.',
+    'logoutConfirmTitle': '로그아웃할까요?',
+    'logoutConfirmMessage':
+        '로그아웃하면 기기의 고정 지출·용돈 설정은 그대로 남고, 클라우드 영수증 내역은 다시 로그인하면 불러올 수 있어요.',
     'navHome': '홈',
     'navExpenses': '내역',
     'navEntry': '등록',
@@ -352,7 +355,7 @@ class AppStrings {
     'anonymousStatus':
         '현재 기기 자동 연결 중 (선택 사항: 이메일을 연결하면 폰을 바꿔도 복원할 수 있습니다)',
     'pendingEmail': '연결 확인 중인 이메일: {email}',
-    'emailConfirmHint': '메일함에서 인증 링크를 누르면 이메일 연결이 완료됩니다.',
+    'emailConfirmHint': '메일함에서 인증 링크를 누르면 영수증 지갑 앱으로 돌아와 인증이 완료됩니다.',
     'linkEmail': '이메일 연결하기',
     'linkEmailTitle': '이메일 연결하기',
     'linkEmailDescription':
@@ -369,6 +372,9 @@ class AppStrings {
     'loadExistingFailed': '기존 계정을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.',
     'emailConnected': '이메일 연결됨',
     'noEmailInfo': '이메일 정보 없음',
+    'emailStatusVerified': '인증 완료',
+    'emailStatusPending': '인증 대기 중',
+    'emailVerifiedDone': '이메일 인증이 완료되었어요!',
     'cloudSaveTitle': '내 계정에 저장',
     'cloudSaveSubtitle': '내 계정에만 저장되고 로그인하면 어느 기기에서든 불러옵니다',
     'protectionTitle': '계정 데이터 보호',
@@ -609,6 +615,9 @@ class AppStrings {
     'modeSelectScreen': 'Mode selection',
     'logout': 'Log out',
     'logoutFailed': 'Failed to log out. Please try again shortly.',
+    'logoutConfirmTitle': 'Log out?',
+    'logoutConfirmMessage':
+        'Your fixed expenses and allowance settings on this device stay as they are. Cloud receipts can be loaded again when you log back in.',
     'navHome': 'Home',
     'navExpenses': 'History',
     'navEntry': 'Add',
@@ -775,7 +784,7 @@ class AppStrings {
     'anonymousStatus':
         'Automatically connected on this device (optional: link an email to restore on a new phone)',
     'pendingEmail': 'Email awaiting confirmation: {email}',
-    'emailConfirmHint': 'Tap the verification link in your inbox to complete the email link.',
+    'emailConfirmHint': 'Tap the verification link in your inbox to return to the Receipt Wallet app and finish verification.',
     'linkEmail': 'Link email',
     'linkEmailTitle': 'Link email',
     'linkEmailDescription':
@@ -792,6 +801,9 @@ class AppStrings {
     'loadExistingFailed': 'Could not load the existing account. Please try again shortly.',
     'emailConnected': 'Email linked',
     'noEmailInfo': 'No email information',
+    'emailStatusVerified': 'Verified',
+    'emailStatusPending': 'Verification pending',
+    'emailVerifiedDone': 'Your email is verified!',
     'cloudSaveTitle': 'Saved to my account',
     'cloudSaveSubtitle':
         'Stored only in your account; log in to load it on any device',
@@ -1050,6 +1062,9 @@ class AppStrings {
     'modeSelectScreen': 'モード選択画面',
     'logout': 'ログアウト',
     'logoutFailed': 'ログアウトに失敗しました。しばらくしてからもう一度お試しください。',
+    'logoutConfirmTitle': 'ログアウトしますか？',
+    'logoutConfirmMessage':
+        'ログアウトしても、この端末の固定費・お小遣い設定はそのまま残ります。クラウドのレシート履歴は、再度ログインすると読み込めます。',
     'navHome': 'ホーム',
     'navExpenses': '履歴',
     'navEntry': '登録',
@@ -1212,7 +1227,7 @@ class AppStrings {
     'anonymousStatus':
         'この端末に自動接続中（任意：メールを連携すると機種変更後も復元できます）',
     'pendingEmail': '確認待ちのメール: {email}',
-    'emailConfirmHint': '受信箱の認証リンクを押すとメール連携が完了します。',
+    'emailConfirmHint': '受信箱の認証リンクを押すと、レシート財布アプリに戻って認証が完了します。',
     'linkEmail': 'メールを連携',
     'linkEmailTitle': 'メールを連携',
     'linkEmailDescription':
@@ -1229,6 +1244,9 @@ class AppStrings {
     'loadExistingFailed': '既存アカウントを読み込めませんでした。しばらくしてからもう一度お試しください。',
     'emailConnected': 'メール連携済み',
     'noEmailInfo': 'メール情報なし',
+    'emailStatusVerified': '認証済み',
+    'emailStatusPending': '認証待ち',
+    'emailVerifiedDone': 'メール認証が完了しました！',
     'cloudSaveTitle': 'アカウントに保存',
     'cloudSaveSubtitle': '自分のアカウントにのみ保存され、ログインすればどの端末でも読み込めます',
     'protectionTitle': 'アカウントデータの保護',

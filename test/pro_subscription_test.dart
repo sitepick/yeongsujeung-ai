@@ -116,6 +116,97 @@ void main() {
     });
   });
 
+  group('VIP 서버 조회(auth.uid 기반 RPC)', () {
+    test('이메일이 없어도(익명 토큰) 로그인 세션이 있으면 RPC 로 VIP 를 확인한다', () async {
+      final prefs = await SharedPreferences.getInstance();
+      ProAccessController.instance.sessionOverride = (signedIn: true, email: null);
+      var rpcCalls = 0;
+      ProAccessController.instance.vipRpcOverride = () async {
+        rpcCalls++;
+        return true;
+      };
+
+      await ProAccessController.instance.refreshVip(prefs: prefs);
+      expect(rpcCalls, 1);
+      expect(ProAccessController.instance.value.isVip, isTrue);
+      // 이메일을 모르면 캐시는 쓰지 않는다.
+      expect(prefs.getString(vipEmailCacheKey), isNull);
+    });
+
+    test('이메일 연결 직후 RPC 가 true 면 이메일 기준으로 캐시도 저장한다', () async {
+      final prefs = await SharedPreferences.getInstance();
+      ProAccessController.instance.sessionOverride = (signedIn: true, email: 'VIP@Example.com ');
+      ProAccessController.instance.vipRpcOverride = () async => true;
+
+      await ProAccessController.instance.refreshVip(prefs: prefs);
+      expect(ProAccessController.instance.value.isVip, isTrue);
+      expect(prefs.getString(vipEmailCacheKey), 'vip@example.com|1');
+    });
+
+    test('로그인 세션이 없으면 RPC 를 호출하지 않고 false 다', () async {
+      final prefs = await SharedPreferences.getInstance();
+      ProAccessController.instance.sessionOverride = (signedIn: false, email: 'vip@example.com');
+      var rpcCalls = 0;
+      ProAccessController.instance.vipRpcOverride = () async {
+        rpcCalls++;
+        return true;
+      };
+
+      await ProAccessController.instance.refreshVip(prefs: prefs);
+      expect(rpcCalls, 0);
+      expect(ProAccessController.instance.value.isVip, isFalse);
+    });
+
+    test('RPC 조회가 실패하면 같은 이메일의 캐시값으로 폴백한다', () async {
+      final prefs = await SharedPreferences.getInstance();
+      ProAccessController.instance.sessionOverride = (signedIn: true, email: 'vip@example.com');
+      ProAccessController.instance.vipRpcOverride = () async => true;
+      await ProAccessController.instance.refreshVip(prefs: prefs);
+      expect(ProAccessController.instance.value.isVip, isTrue);
+
+      ProAccessController.instance.vipRpcOverride = () async => throw Exception('offline');
+      await ProAccessController.instance.refreshVip(prefs: prefs);
+      expect(ProAccessController.instance.value.isVip, isTrue);
+
+      ProAccessController.instance.sessionOverride = (signedIn: true, email: 'new@example.com');
+      await ProAccessController.instance.refreshVip(prefs: prefs);
+      expect(ProAccessController.instance.value.isVip, isFalse);
+    });
+
+    test('앱 시작 initialize() 도 세션 기준 RPC 로 VIP 를 켠다', () async {
+      final prefs = await SharedPreferences.getInstance();
+      ProAccessController.instance.sessionOverride = (signedIn: true, email: 'vip@example.com');
+      ProAccessController.instance.vipRpcOverride = () async => true;
+
+      await ProAccessController.instance.initialize(prefs: prefs);
+      expect(ProAccessController.instance.value.isVip, isTrue);
+    });
+  });
+
+  group('VIP 상태 재조회 시점', () {
+    testWidgets('앱이 포그라운드로 돌아오면 VIP 상태를 다시 확인한다', (tester) async {
+      final prefs = await SharedPreferences.getInstance();
+      ProAccessController.instance.sessionOverride = (signedIn: true, email: 'vip@example.com');
+      var rpcCalls = 0;
+      ProAccessController.instance.vipRpcOverride = () async {
+        rpcCalls++;
+        return true;
+      };
+
+      await tester.pumpWidget(
+        const MaterialApp(home: ProAccessLifecycleObserver(child: Scaffold(body: Text('ok')))),
+      );
+      expect(ProAccessController.instance.value.isVip, isFalse);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+
+      expect(rpcCalls, 1);
+      expect(ProAccessController.instance.value.isVip, isTrue);
+      expect(prefs.getString(vipEmailCacheKey), 'vip@example.com|1');
+    });
+  });
+
   group('Pro·VIP 이면 광고를 띄우지 않는다', () {
     test('전면 광고·보상형 광고·엑셀 저장 트리거가 모두 건너뛴다', () async {
       ProAccessController.instance.resetForTest(isPro: true);

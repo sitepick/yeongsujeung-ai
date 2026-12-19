@@ -63,6 +63,17 @@ android {
     }
 
     buildTypes {
+        debug {
+            // CI(github Actions)에서 고정 키스토어(android/key.properties)를 준비하면
+            // debug APK 도 같은 키로 서명한다 → 이전에 설치한 앱 위에 덮어쓰기 업데이트가 가능해져
+            // 기기 로컬 데이터(shared_preferences)가 유지된다.
+            // 키스토어가 없으면(로컬 개발 기본) 기존처럼 debug 키로 서명한다.
+            signingConfig = if (hasReleaseKeystore) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
+        }
         release {
             // key.properties(릴리즈 키스토어)가 준비되면 그 키로 서명하고,
             // 아직 없으면(현재 로컬·CI 기본 상태) debug 키로 서명해 빌드가 깨지지 않게 한다.

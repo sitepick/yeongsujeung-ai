@@ -15,6 +15,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'ad_service.dart';
 import 'app_strings.dart';
+import 'email_verification.dart';
 import 'error_messages.dart';
 import 'expense_export.dart';
 import 'expense_format.dart';
@@ -30,6 +31,9 @@ import 'receipt_save.dart';
 const supabaseUrl = String.fromEnvironment('SUPABASE_URL');
 const supabaseAnonKey = String.fromEnvironment('SUPABASE_ANON_KEY');
 final money = NumberFormat('#,##0', 'ko_KR');
+
+/// 전역 스낵바(이메일 인증 완료 안내 등)를 띄우는 Messenger 키.
+final GlobalKey<ScaffoldMessengerState> rootMessengerKey = GlobalKey<ScaffoldMessengerState>();
 
 /// 원화 금액 표시. 음수는 `-₩1,000` 꼴로 보여 준다.
 String formatWon(int amount) =>
@@ -57,6 +61,30 @@ void _showSnack(BuildContext context, String message) {
   ScaffoldMessenger.of(context)
     ..hideCurrentSnackBar()
     ..showSnackBar(SnackBar(content: Text(message)));
+}
+
+/// 로그아웃 전 확인 다이얼로그. 확인을 누르면 true.
+Future<bool> _confirmLogout(BuildContext context) async {
+  final s = AppStrings.of(context);
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (dialogContext) => AlertDialog(
+      title: Text(s['logoutConfirmTitle']),
+      content: Text(s['logoutConfirmMessage']),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(dialogContext).pop(false),
+          child: Text(s['cancel']),
+        ),
+        FilledButton(
+          key: const ValueKey('logout-confirm-button'),
+          onPressed: () => Navigator.of(dialogContext).pop(true),
+          child: Text(s['logout']),
+        ),
+      ],
+    ),
+  );
+  return ok == true;
 }
 
 /// 저장한 지출 날짜가 이번 달(기기 현재 월)이 아닌지 확인한다.
@@ -114,19 +142,112 @@ class ReceiptAiApp extends StatelessWidget {
       final s = AppStrings(language);
       return AppLanguageScope(
         notifier: AppLanguageController.instance,
-        child: MaterialApp(
-          title: s['appTitle'],
-          debugShowCheckedModeBanner: false,
-          locale: language.locale,
-          supportedLocales: AppLanguage.supportedLocales,
-          // ignore: deprecated_member_use
-          localizationsDelegates: GlobalMaterialLocalizations.delegates,
-          theme: buildPastelCandyTheme(),
-          home: cloudReady ? const AuthGate() : const SetupNotice(),
+        child: ProAccessLifecycleObserver(
+          child: MaterialApp(
+            title: s['appTitle'],
+            debugShowCheckedModeBanner: false,
+            scaffoldMessengerKey: rootMessengerKey,
+            locale: language.locale,
+            supportedLocales: AppLanguage.supportedLocales,
+            // ignore: deprecated_member_use
+            localizationsDelegates: GlobalMaterialLocalizations.delegates,
+            theme: buildPastelCandyTheme(),
+            home: cloudReady ? const AuthGate() : const SetupNotice(),
+          ),
         ),
       );
     },
   );
+}
+
+/// 앱 전역에서 Supabase 인증 이벤트와 생명주기를 지켜본다.
+/// - 앱이 포그라운드로 돌아오거나 인증 상태가 바뀌면 VIP 상태를 다시 확인한다.
+///   (이메일 연결·VIP 등록 후 앱을 완전히 껐다 켜지 않아도 배지·광고 제로가 반영되게)
+/// - 확인 메일 링크(딥링크 `receiptwallet://auth/callback`)로 돌아와 이메일 인증이 막 완료되면
+///   "이메일 인증이 완료되었어요!" 안내를 띄운다.
+class ProAccessLifecycleObserver extends StatefulWidget {
+  const ProAccessLifecycleObserver({super.key, required this.child});
+
+  final Widget child;
+
+  /// 위젯 테스트에서 Supabase 없이 로그인 사용자를 흉내 낼 때 사용한다.
+  @visibleForTesting
+  static User? Function()? currentUserOverride;
+
+  @override
+  State<ProAccessLifecycleObserver> createState() => _ProAccessLifecycleObserverState();
+}
+
+class _ProAccessLifecycleObserverState extends State<ProAccessLifecycleObserver>
+    with WidgetsBindingObserver {
+  StreamSubscription<AuthState>? _authSub;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _listenAuth();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_checkEmailVerified(_currentUser()));
+    });
+  }
+
+  @override
+  void dispose() {
+    _authSub?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  void _listenAuth() {
+    try {
+      _authSub = Supabase.instance.client.auth.onAuthStateChange.listen((state) {
+        unawaited(_checkEmailVerified(state.session?.user ?? _currentUser()));
+      });
+    } catch (error) {
+      // Supabase 초기화 전(테스트 등)에는 조용히 넘어간다.
+      debugPrint('Auth observer listen skipped: $error');
+    }
+  }
+
+  User? _currentUser() {
+    final override = ProAccessLifecycleObserver.currentUserOverride;
+    if (override != null) return override();
+    try {
+      return Supabase.instance.client.auth.currentUser;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 확인 메일 링크로 돌아와 이메일 인증이 완료됐으면 스낵바로 알린다.
+  Future<void> _checkEmailVerified(User? user) async {
+    if (user == null) return;
+    final verified = await EmailVerificationStore.instance.consumeVerified(
+      hasConfirmedEmail: user.emailConfirmedAt != null,
+      email: user.email,
+    );
+    if (!verified) return;
+    final s = AppStrings(AppLanguageController.instance.value);
+    rootMessengerKey.currentState?.showSnackBar(
+      SnackBar(
+        content: Text(s['emailVerifiedDone'], key: const ValueKey('email-verified-snack')),
+        duration: const Duration(seconds: 5),
+      ),
+    );
+    unawaited(ProAccessController.instance.refreshVip());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(ProAccessController.instance.refreshVip());
+      unawaited(_checkEmailVerified(_currentUser()));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }
 
 class SetupNotice extends StatelessWidget {
@@ -280,7 +401,15 @@ class _LoginPageState extends State<LoginPage> {
     setState(() => busy = true);
     try {
       if (signup) {
-        final res = await db.auth.signUp(email: emailText, password: passwordText);
+        final res = await db.auth.signUp(
+          email: emailText,
+          password: passwordText,
+          emailRedirectTo: authDeepLink,
+        );
+        if (res.session == null) {
+          // 확인 메일 링크로 돌아와 인증이 끝나면 완료 안내를 띄우기 위해 저장한다.
+          await EmailVerificationStore.instance.markPending(emailText);
+        }
         if (!mounted) return;
         _showSnack(
           context,
@@ -473,8 +602,10 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _signOut() async {
+    if (!await _confirmLogout(context) || !mounted) return;
     try {
       await db.auth.signOut();
+      await ProAccessController.instance.refreshVip();
     } catch (e) {
       debugPrint('Sign out error: $e');
       if (!mounted) return;
@@ -3288,8 +3419,44 @@ class SettingsPage extends StatefulWidget {
   State<SettingsPage> createState() => _SettingsPageState();
 }
 
+/// 이메일 인증 상태(인증 완료 / 인증 대기 중)를 작게 보여 주는 배지.
+class EmailVerificationStatusBadge extends StatelessWidget {
+  const EmailVerificationStatusBadge({super.key, required this.verified});
+
+  /// 이메일 인증 완료 여부(`user.emailConfirmedAt != null`).
+  final bool verified;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = AppStrings.of(context);
+    return Container(
+      key: const ValueKey('email-verification-status'),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      decoration: BoxDecoration(
+        color: verified ? const Color(0xFFE3F7F1) : const Color(0xFFFFF3E0),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Text(
+        verified ? s['emailStatusVerified'] : s['emailStatusPending'],
+        style: TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.w700,
+          color: verified ? const Color(0xFF1F7A61) : const Color(0xFFB26A00),
+        ),
+      ),
+    );
+  }
+}
+
 class _SettingsPageState extends State<SettingsPage> {
   bool busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    // 설정 탭에 들어올 때마다 VIP 상태를 다시 확인한다(관리자가 VIP 에 추가한 뒤 바로 반영).
+    unawaited(ProAccessController.instance.refreshVip());
+  }
 
   Future<_Credentials?> _askCredentials({
     required String title,
@@ -3310,10 +3477,20 @@ class _SettingsPageState extends State<SettingsPage> {
     if (creds == null || !mounted) return;
     setState(() => busy = true);
     try {
-      final res = await db.auth.updateUser(UserAttributes(email: creds.email, password: creds.password));
+      final res = await db.auth.updateUser(
+        UserAttributes(email: creds.email, password: creds.password),
+        emailRedirectTo: authDeepLink,
+      );
       if (!mounted) return;
       final user = res.user;
-      final needsConfirm = user?.emailConfirmedAt == null && user?.isAnonymous == true;
+      final needsConfirm = user?.emailConfirmedAt == null;
+      if (needsConfirm) {
+        // 확인 메일 링크로 돌아와 인증이 끝나면 "이메일 인증이 완료되었어요!" 안내를 띄우기 위해 저장한다.
+        await EmailVerificationStore.instance.markPending(user?.email ?? creds.email);
+      }
+      // 이메일 연결 직후(새 JWT 가 아직 발급되지 않아도) 서버 RPC 로 VIP 여부를 바로 확인한다.
+      await ProAccessController.instance.refreshVip();
+      if (!mounted) return;
       _showSnack(
         context,
         needsConfirm ? s['linkEmailSent'] : s['linkEmailDone'],
@@ -3343,6 +3520,8 @@ class _SettingsPageState extends State<SettingsPage> {
     try {
       await db.auth.signInWithPassword(email: creds.email, password: creds.password);
       if (!mounted) return;
+      await ProAccessController.instance.refreshVip();
+      if (!mounted) return;
       _showSnack(context, s['loadExistingDone']);
     } on AuthException catch (e) {
       debugPrint('Existing account auth error: ${e.message}');
@@ -3351,6 +3530,30 @@ class _SettingsPageState extends State<SettingsPage> {
       debugPrint('Existing account load error: $e');
       if (mounted) {
         _showSnack(context, _localizeGeneralError(e, fallback: s['loadExistingFailed'], language: s.language));
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> _logout() async {
+    if (!await _confirmLogout(context) || !mounted) return;
+    setState(() => busy = true);
+    try {
+      await db.auth.signOut();
+      // 로그아웃 즉시 VIP 배지·광고 상태를 해제한다(곧 기기 자동 연결(익명)로 이어진다).
+      await ProAccessController.instance.refreshVip();
+    } on AuthException catch (e) {
+      debugPrint('Logout auth error: ${e.message}');
+      if (mounted) {
+        final s = AppStrings.of(context);
+        _showSnack(context, _localizeAuthError(e.message, fallback: s['logoutFailed'], language: s.language));
+      }
+    } catch (e) {
+      debugPrint('Logout error: $e');
+      if (mounted) {
+        final s = AppStrings.of(context);
+        _showSnack(context, _localizeGeneralError(e, fallback: s['logoutFailed'], language: s.language));
       }
     } finally {
       if (mounted) setState(() => busy = false);
@@ -3366,6 +3569,7 @@ class _SettingsPageState extends State<SettingsPage> {
       final isAnonymous = user?.isAnonymous ?? true;
       final email = user?.email;
       final hasEmail = email != null && email.isNotEmpty;
+      final emailConfirmed = user?.emailConfirmedAt != null;
       return Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 720),
@@ -3388,6 +3592,9 @@ class _SettingsPageState extends State<SettingsPage> {
             if (hasEmail) ...[
               const SizedBox(height: 8),
               Text(s.tr('pendingEmail', {'email': email})),
+              const SizedBox(height: 4),
+              const EmailVerificationStatusBadge(verified: false),
+              const SizedBox(height: 4),
               Text(s['emailConfirmHint'], style: const TextStyle(fontSize: 12, color: Colors.grey)),
             ],
             const SizedBox(height: 12),
@@ -3407,7 +3614,25 @@ class _SettingsPageState extends State<SettingsPage> {
               contentPadding: EdgeInsets.zero,
               leading: const Icon(Icons.verified_user_outlined),
               title: Text(s['emailConnected']),
-              subtitle: Text(email ?? s['noEmailInfo']),
+              subtitle: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(email ?? s['noEmailInfo']),
+                  const SizedBox(height: 6),
+                  EmailVerificationStatusBadge(verified: emailConfirmed),
+                  if (!emailConfirmed) ...[
+                    const SizedBox(height: 4),
+                    Text(s['emailConfirmHint'], style: const TextStyle(fontSize: 12, color: Colors.grey)),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              key: const ValueKey('settings-logout-button'),
+              onPressed: busy ? null : _logout,
+              icon: const Icon(Icons.logout),
+              label: Text(s['logout']),
             ),
           ],
           if (busy)

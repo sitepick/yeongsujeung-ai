@@ -95,4 +95,5 @@ flutter run --dart-define=SUPABASE_URL=https://YOUR_PROJECT.supabase.co --dart-d
 
 GitHub Actions의 `.github/workflows/build-apk.yml` 워크플로가 `main` 푸시 또는 수동 실행(`workflow_dispatch`) 시 Android 프로젝트 골격을 생성하고, 권한/minSdk를 패치한 뒤 `flutter analyze`, `flutter test`, `flutter build apk --debug`를 실행하고 `receipt-ai-debug-apk` 아티팩트로 APK를 업로드합니다.
 - 저장소 Secrets에 `SUPABASE_URL`, `SUPABASE_ANON_KEY`(공개용 publishable/anon 키)를 등록하면 APK에 연결 정보가 포함됩니다. `service_role` 키는 절대 넣지 않습니다.
+- 덮어쓰기 업데이트용 고정 서명 키: 저장소 Secrets에 `ANDROID_KEYSTORE_BASE64`(PKCS12 키스토어 base64), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`를 등록하면 워크플로가 매 실행마다 같은 키로 debug APK를 서명합니다(CI에서만 `android/keystore/`와 `android/key.properties`를 만들며 저장소에는 커밋하지 않음). 빌드 뒤 `Verify fixed APK signature` 단계에서 인증서 SHA-256을 대조하고, `versionCode`는 `1000 + github.run_number`로 자동 증가합니다. Secrets가 없으면 예전처럼 임시 debug 키로 빌드되며 이 경우 업데이트 시 재설치가 필요합니다.
 - 실기기 설치 후 로그인·촬영·저장·재로그인 복원 검증은 아직 필요합니다.

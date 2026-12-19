@@ -60,6 +60,9 @@ bool adsAllowedFor(ProAccessState state) => !state.hasProAccess;
 /// VIP 이메일 조회 함수(테스트에서 대체).
 typedef VipLookup = Future<bool> Function(String email);
 
+/// VIP 여부 RPC 조회 함수(테스트에서 대체).
+typedef VipRpcLookup = Future<bool> Function();
+
 /// Pro/VIP 상태 저장소·조회기. 앱 전체가 [ProAccessController.instance] 하나를 쓴다.
 class ProAccessController extends ValueNotifier<ProAccessState> {
   ProAccessController._() : super(const ProAccessState());
@@ -72,6 +75,14 @@ class ProAccessController extends ValueNotifier<ProAccessState> {
   /// 위젯 테스트에서 Supabase 없이 VIP 판정을 흉내 낼 때 사용한다.
   @visibleForTesting
   VipLookup? vipLookupOverride;
+
+  /// 위젯 테스트에서 서버 RPC(`is_vip_user`) 조회를 흉내 낼 때 사용한다.
+  @visibleForTesting
+  VipRpcLookup? vipRpcOverride;
+
+  /// 테스트에서 로그인 세션 상태를 흉내 낼 때 사용한다(값이 있으면 Supabase 대신 사용).
+  @visibleForTesting
+  ({bool signedIn, String? email})? sessionOverride;
 
   /// [initialize] 를 이미 했는지.
   bool get initialized => _initialized;
@@ -122,44 +133,84 @@ class ProAccessController extends ValueNotifier<ProAccessState> {
   }
 
   /// 현재 로그인 사용자의 이메일로 VIP 여부를 확인한다.
-  /// 이메일이 없으면(익명 사용자) VIP 는 항상 false 이고, 조회 실패·오프라인은 캐시값으로 폴백한다.
+  /// 익명 사용자는 VIP 가 아니며, 조회 실패·오프라인은 캐시값으로 폴백한다.
   Future<void> refreshVip({SharedPreferences? prefs, String? emailOverride}) async {
     final store = await _prefs(prefs);
-    String? email = emailOverride;
-    if (email == null) {
-      try {
-        email = Supabase.instance.client.auth.currentUser?.email;
-      } catch (_) {
-        email = null;
+    final lookup = vipLookupOverride;
+    if (emailOverride != null || lookup != null) {
+      // 테스트·명시적 이메일 조회: 이메일 기준으로 판정한다.
+      final normalized = (emailOverride ?? '').trim().toLowerCase();
+      if (normalized.isEmpty) {
+        value = value.copyWith(isVip: false);
+        return;
       }
+      await _applyVipLookup(store, normalized, () async {
+        if (lookup != null) return lookup(normalized);
+        return _lookupVipFromSupabase(normalized);
+      });
+      return;
     }
-    final normalized = (email ?? '').trim().toLowerCase();
-    if (normalized.isEmpty) {
+
+    final session = sessionOverride ?? _currentSession();
+    if (!session.signedIn) {
       value = value.copyWith(isVip: false);
       return;
     }
-    final cached = _readVipCache(store);
-    final lookup = vipLookupOverride;
+    final normalized = (session.email ?? '').trim().toLowerCase();
+    final rpc = vipRpcOverride;
+    await _applyVipLookup(store, normalized, () async {
+      if (rpc != null) return rpc();
+      return _lookupVipFromSupabase(normalized);
+    });
+  }
+
+  /// Supabase 현재 세션(로그인 여부·이메일). Supabase 초기화 전(테스트)이면 로그아웃으로 본다.
+  ({bool signedIn, String? email}) _currentSession() {
     try {
-      final isVip = lookup != null
-          ? await lookup(normalized)
-          : await _lookupVipFromSupabase(normalized);
-      value = value.copyWith(isVip: isVip);
-      await _writeVipCache(store, normalized, isVip);
-    } catch (error) {
-      debugPrint('VIP lookup failed: $error');
-      // 조회 실패 시 같은 이메일의 캐시가 있으면 그 값을 쓰고, 없으면 false.
-      value = value.copyWith(isVip: cached.$1 == normalized && cached.$2);
+      final user = Supabase.instance.client.auth.currentUser;
+      return (signedIn: user != null, email: user?.email);
+    } catch (_) {
+      return (signedIn: false, email: null);
     }
   }
 
-  /// Supabase `vip_users` 에서 본인 이메일 1건을 확인한다(RLS: 본인 행만 조회 가능).
+  Future<void> _applyVipLookup(
+    SharedPreferences? store,
+    String normalizedEmail,
+    Future<bool> Function() lookup,
+  ) async {
+    final cached = _readVipCache(store);
+    try {
+      final isVip = await lookup();
+      value = value.copyWith(isVip: isVip);
+      if (normalizedEmail.isNotEmpty) {
+        await _writeVipCache(store, normalizedEmail, isVip);
+      }
+    } catch (error) {
+      debugPrint('VIP lookup failed: $error');
+      // 조회 실패 시 같은 이메일의 캐시가 있으면 그 값을 쓰고, 없으면 false.
+      value = value.copyWith(
+        isVip: normalizedEmail.isNotEmpty && cached.$1 == normalizedEmail && cached.$2,
+      );
+    }
+  }
+
+  /// Supabase 본인 VIP 여부를 확인한다.
+  /// 1순위: `public.is_vip_user()` RPC — 서버가 auth.uid() 로 auth.users 의 이메일을 확인하므로
+  ///   익명 로그인 → 이메일 연결 직후 JWT 가 갱신되지 않아 email 클레임이 없어도 정확하다.
+  /// 2순위(폴백): 본인 이메일 행 직접 조회 — RPC 가 아직 없거나 실패했을 때를 대비한다.
+  ///   (RLS 도 auth.uid() 기반이라 이메일 클레임이 없어도 동작한다.)
   Future<bool> _lookupVipFromSupabase(String email) async {
-    final rows = await Supabase.instance.client
-        .from('vip_users')
-        .select('email')
-        .eq('email', email)
-        .limit(1);
+    final client = Supabase.instance.client;
+    try {
+      final result = await client.rpc('is_vip_user');
+      if (result is bool) return result;
+    } catch (error) {
+      debugPrint('VIP rpc failed: $error');
+      if (email.isEmpty) rethrow;
+    }
+    if (email.isEmpty) return false;
+    final rows = await client.from('vip_users').select('email').eq('email', email).limit(1);
     return (rows as List).isNotEmpty;
   }
 
@@ -196,6 +247,8 @@ class ProAccessController extends ValueNotifier<ProAccessState> {
   void resetForTest({bool isPro = false, bool isVip = false}) {
     _initialized = false;
     vipLookupOverride = null;
+    vipRpcOverride = null;
+    sessionOverride = null;
     value = ProAccessState(isPro: isPro, isVip: isVip);
   }
 }

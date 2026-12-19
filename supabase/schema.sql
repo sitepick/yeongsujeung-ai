@@ -96,10 +96,49 @@ create table if not exists public.vip_users (
 
 alter table public.vip_users enable row level security;
 
+-- VIP 조회는 JWT 의 email 클레임이 아니라 auth.uid() → auth.users.email 로 확인한다.
+-- (익명 로그인 → 이메일 연결(updateUser) 직후에는 새 JWT 가 발급되지 않아
+--  이메일 클레임이 없는 토큰이 남아 있기 때문. 자세한 내용은 20261219_vip_users_auth_uid.sql)
+create or replace function public.current_vip_email()
+returns text
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select lower(u.email)
+  from auth.users u
+  where u.id = auth.uid()
+    and u.email_confirmed_at is not null
+  limit 1;
+$$;
+
+revoke all on function public.current_vip_email() from public;
+grant execute on function public.current_vip_email() to authenticated, service_role;
+
 drop policy if exists vip_users_select_self on public.vip_users;
 create policy vip_users_select_self on public.vip_users
 for select to authenticated
-using (lower(email) = lower(coalesce(auth.jwt() ->> 'email', '')));
+using (lower(email) = lower(coalesce(public.current_vip_email(), '')));
+
+create or replace function public.is_vip_user()
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select exists (
+    select 1
+    from public.vip_users v
+    join auth.users u on lower(u.email) = lower(v.email)
+    where u.id = auth.uid()
+      and u.email_confirmed_at is not null
+  );
+$$;
+
+revoke all on function public.is_vip_user() from public;
+grant execute on function public.is_vip_user() to authenticated, service_role;
 
 revoke all on public.vip_users from anon, authenticated;
 grant select on public.vip_users to authenticated;
